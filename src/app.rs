@@ -282,7 +282,7 @@ impl App {
             .filter(|k| !self.is_visible(k))
             .map(|k| (self.last_used.get(k).copied().unwrap_or(0), *k))
             .collect();
-        cand.sort();
+        cand.sort_by_key(|c| c.0);
         for (_, k) in cand {
             if total <= budget {
                 break;
