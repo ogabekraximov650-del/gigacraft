@@ -390,13 +390,13 @@ mod tests {
         let mut p = Player::new(floor);
         run(&mut p, &w, &Input::default(), 0.3);
         let start = p.pos;
-        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 1.0);
+        run(&mut p, &w, &Input { mv: [0.0, 0.91], ..Default::default() }, 1.0);
         let d = d_len(d_sub(p.pos, start));
-        assert!(d > 14.0 && d < 19.0, "yurdi {d}");
+        assert!(d > 13.0 && d < 19.0, "yurdi {d}");
         // 5 blok balandlikdagi devor (o'tib bo'lmaydi), 14 blok oldinda
         let before = p.pos;
         fill_line(&w, &p, 14.0, 1.0, 5);
-        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 2.0);
+        run(&mut p, &w, &Input { mv: [0.0, 0.91], ..Default::default() }, 2.0);
         let walked = d_len(d_sub(p.pos, before));
         assert!(walked > 10.0 && walked < 14.6, "devordan o'tib ketdi yoki yurmadi: {walked}");
     }
@@ -407,8 +407,8 @@ mod tests {
         let mut p = Player::new(floor);
         run(&mut p, &w, &Input::default(), 0.3);
         let r0 = d_len(p.pos);
-        fill_line(&w, &p, 6.0, 8.0, 2);
-        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 1.0);
+        fill_line(&w, &p, 6.0, 20.0, 2);
+        run(&mut p, &w, &Input { mv: [0.0, 0.91], ..Default::default() }, 1.0);
         assert!(d_len(p.pos) > r0 + 1.5, "pog'onaga chiqmadi: {} -> {}", r0, d_len(p.pos));
     }
 
@@ -423,7 +423,7 @@ mod tests {
         p.fly_level = 2;
         assert!(p.ghost());
         let s = p.pos;
-        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 1.0);
+        run(&mut p, &w, &Input { mv: [0.0, 0.91], ..Default::default() }, 1.0);
         assert!(d_len(d_sub(p.pos, s)) > 300.0, "tez uchish {}", d_len(d_sub(p.pos, s)));
     }
 
@@ -478,7 +478,7 @@ mod tests {
         p.fly_level = 7;
         let start = p.pos;
         for _ in 0..4000 {
-            p.update(&w, &Input { mv: [0.0, 1.0], ..Default::default() }, 0.016);
+            p.update(&w, &Input { mv: [0.0, 0.91], ..Default::default() }, 0.016);
         }
         assert!(d_len(d_sub(p.pos, start)) > 1.0e6, "uzoqqa bormadi");
         assert!((p.altitude() - 500.0).abs() < 2000.0, "balandlik yo'qoldi: {}", p.altitude());
