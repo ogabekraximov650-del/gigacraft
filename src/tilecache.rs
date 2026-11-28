@@ -25,6 +25,7 @@ struct Mem {
 pub struct TileCache {
     mem: Mutex<Mem>,
     dir: Option<PathBuf>,
+    cap: usize,
 }
 
 fn encode(v: &[Vertex]) -> Vec<u8> {
@@ -114,6 +115,7 @@ impl TileCache {
                 writes: 0,
             }),
             dir,
+            cap: MEM_VERTS,
         }
     }
 
@@ -162,7 +164,7 @@ impl TileCache {
                 }
             }
         }
-        while m.verts > MEM_VERTS && m.map.len() > 1 {
+        while m.verts > self.cap && m.map.len() > 1 {
             let oldest = m.map.iter().min_by_key(|(_, e)| e.1).map(|(k, _)| *k);
             if let Some(o) = oldest {
                 if let Some(e) = m.map.remove(&o) {
@@ -228,12 +230,13 @@ mod tests {
     #[test]
     fn xotira_chegaradan_oshsa_eskilari_chiqadi() {
         let g = Gen::new(3);
-        let c = TileCache::new(None);
-        for i in 0..400 {
+        let mut c = TileCache::new(None);
+        c.cap = 30_000;
+        for i in 0..60 {
             let _ = c.get(&g, 1, i, 0);
         }
         let m = c.mem.lock().unwrap();
-        assert!(m.verts <= MEM_VERTS + 20_000, "{}", m.verts);
-        assert!(m.map.len() < 400);
+        assert!(m.verts <= 30_000 + 20_000, "{}", m.verts);
+        assert!(m.map.len() < 60);
     }
 }
