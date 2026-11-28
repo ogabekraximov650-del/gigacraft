@@ -9,7 +9,7 @@ use crate::sky;
 use crate::stream::{Built, Key, Streamer};
 
 /// Dunyo yaratish yoki plita kodi o'zgarsa oshiriladi (diskdagi eski kesh avtomatik o'chadi).
-pub const CACHE_VERSION: u32 = 3;
+pub const CACHE_VERSION: u32 = 4;
 /// GPU dagi keshning eng ko'p to'rtburchak soni (sifat bo'yicha).
 const GPU_QUADS: [usize; 3] = [150_000, 300_000, 500_000];
 use crate::text::Atlas;
