@@ -74,7 +74,7 @@ impl Gen {
     }
 
     fn polar(&self, d: D3) -> f32 {
-        smoothstep(0.6, 0.95, d[1].abs() as f32)
+        smoothstep(0.82, 0.98, d[1].abs() as f32)
     }
 
     pub fn snowline(&self, d: D3) -> f32 {
