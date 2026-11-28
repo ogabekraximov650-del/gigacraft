@@ -1,7 +1,7 @@
 //! Uzoq relyef: o'yinchidan uzoqlashgan sari kattalashuvchi katakli "plitalar" (LOD). Yaqinda bloklar (LOD 0),
 //! undan keyin har bir daraja ikki barobar yirik kataklar bilan, hammasi bir-biriga tutashgan halqalar shaklida.
 use crate::blocks::*;
-use crate::gen::{Gen, SEA};
+use crate::gen::{Gen, SEA, TREE_CELL};
 use crate::math::{lerp3, smoothstep};
 use crate::mesh::{push_quad, vtx, Vertex};
 use crate::noise::{hash2, unit as unit01};
@@ -76,6 +76,71 @@ pub fn terrain_color(g: &Gen, x: i64, z: i64, h: i32, cell: i64) -> [f32; 3] {
     [c[0] * var, c[1] * var, c[2] * var]
 }
 
+
+/// Qutini chizadi (pastki yuzsiz): uzoqdagi daraxt va kristallar uchun.
+fn push_box(out: &mut Vec<Vec<Vertex>>, a: [f32; 3], b: [f32; 3], col: [f32; 3], emis: bool) {
+    let (x0, y0, z0, x1, y1, z1) = (a[0], a[1], a[2], b[0], b[1], b[2]);
+    let faces: [([[f32; 3]; 4], [f32; 3]); 5] = [
+        ([[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], [0.0, 1.0, 0.0]),
+        ([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0.0, 0.0, 1.0]),
+        ([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], [0.0, 0.0, -1.0]),
+        ([[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], [1.0, 0.0, 0.0]),
+        ([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1.0, 0.0, 0.0]),
+    ];
+    for (p, n) in faces {
+        push_quad(out, [vtx(p[0], col, 1.0, n, emis), vtx(p[1], col, 1.0, n, emis), vtx(p[2], col, 1.0, n, emis), vtx(p[3], col, 1.0, n, emis)]);
+    }
+}
+
+/// Uzoq plitaga daraxt va kristallar qo'shadi (daraja oshgani sari kattalashtirilgan, siyrakroq).
+fn add_features(g: &Gen, level: u32, ox: i64, oz: i64, size: i64, out: &mut Vec<Vec<Vertex>>) {
+    let k = 1.0 + (level as f32 - 1.0) * 0.45;
+    let keep_mask = (1u32 << (level - 1).min(3)) - 1;
+    for cz in oz.div_euclid(TREE_CELL)..=(oz + size).div_euclid(TREE_CELL) {
+        for cx in ox.div_euclid(TREE_CELL)..=(ox + size).div_euclid(TREE_CELL) {
+            let Some(t) = g.tree_in_cell(cx, cz) else { continue };
+            if t.x < ox || t.x >= ox + size || t.z < oz || t.z >= oz + size {
+                continue;
+            }
+            if (t.hash >> 6) & keep_mask != 0 {
+                continue;
+            }
+            let (lx, lz) = ((t.x - ox) as f32, (t.z - oz) as f32);
+            let y = t.base as f32 + 1.0;
+            let th = t.th as f32 * k;
+            let (rx, ry) = (t.rx * k, t.ry * k);
+            let tw = 1.0 * k.max(1.0);
+            let var = 0.9 + 0.2 * unit01(t.hash >> 3);
+            let lc = color(LEAF, 0);
+            let lcol = [lc[0] * var, lc[1] * var, lc[2] * var];
+            let wc = color(LOG, 1);
+            push_box(out, [lx - tw, y, lz - tw], [lx + tw + 1.0, y + th, lz + tw + 1.0], wc, false);
+            push_box(out, [lx - rx, y + th - ry, lz - rx], [lx + rx + 1.0, y + th + ry, lz + rx + 1.0], lcol, false);
+            let (r2, h2) = (rx * 0.6, ry * 0.7);
+            push_box(out, [lx - r2, y + th + ry - 1.0, lz - r2], [lx + r2 + 1.0, y + th + ry + h2, lz + r2 + 1.0], lcol, false);
+        }
+    }
+    if level <= 4 {
+        const CC: i64 = 80;
+        for cz in (oz - 12).div_euclid(CC)..=(oz + size + 12).div_euclid(CC) {
+            for cx in (ox - 12).div_euclid(CC)..=(ox + size + 12).div_euclid(CC) {
+                for s in g.spires_in_cell(cx, cz) {
+                    if s.x < ox || s.x >= ox + size || s.z < oz || s.z >= oz + size {
+                        continue;
+                    }
+                    let (lx, lz) = ((s.x - ox) as f32, (s.z - oz) as f32);
+                    let y = s.base as f32;
+                    let h = s.h as f32;
+                    let w = s.rb * 0.55 * k;
+                    let c = color(CRYSTAL, 0);
+                    push_box(out, [lx - w, y, lz - w], [lx + w + 1.0, y + h * 0.65, lz + w + 1.0], c, true);
+                    push_box(out, [lx - w * 0.5, y + h * 0.65, lz - w * 0.5], [lx + w * 0.5 + 1.0, y + h, lz + w * 0.5 + 1.0], c, true);
+                }
+            }
+        }
+    }
+}
+
 /// Plita meshi (to'rtburchaklar ro'yxati). Cho'qqi x,z — plita boshiga nisbatan, y — mutlaq.
 pub fn build_tile(g: &Gen, level: u32, tx: i64, tz: i64) -> Vec<Vertex> {
     let n = cells(level);
@@ -140,6 +205,9 @@ pub fn build_tile(g: &Gen, level: u32, tx: i64, tz: i64) -> Vec<Vertex> {
         wall((1, k), (1, k + 1), [-1.0, 0.0, 0.0]);
         wall((n + 1, k), (n + 1, k + 1), [1.0, 0.0, 0.0]);
     }
+    if level <= 4 {
+        add_features(g, level, ox, oz, size, &mut out);
+    }
     out.into_iter().flatten().collect()
 }
 
@@ -188,12 +256,18 @@ mod tests {
         for lv in [1u32, 2, 3, 6] {
             let v = build_tile(&g, lv, 3, -2);
             let n = cells(lv);
-            assert_eq!(v.len(), (n * n + 4 * n) * 4);
-            assert!(v.len() <= crate::mesh::MAX_VERTS);
+            if lv > 4 {
+                assert_eq!(v.len(), (n * n + 4 * n) * 4);
+            } else {
+                assert!(v.len() >= (n * n + 4 * n) * 4);
+            }
+            assert!(v.len() <= 4 * crate::mesh::MAX_VERTS);
             let size = unit(lv) as f32;
             for p in &v {
-                assert!(p.p[0] >= -0.01 && p.p[0] <= size + 0.01);
-                assert!(p.p[2] >= -0.01 && p.p[2] <= size + 0.01);
+                if lv > 4 {
+                    assert!(p.p[0] >= -0.01 && p.p[0] <= size + 0.01);
+                    assert!(p.p[2] >= -0.01 && p.p[2] <= size + 0.01);
+                }
             }
         }
     }

@@ -29,8 +29,8 @@ void main(){
   vec3 light = u_amb * (0.72 + 0.28 * n.y) * 0.85 + u_lcol * ndl * 0.62;
   vec3 c = v_col.rgb * light * v_col.a;
   c = mix(c, v_col.rgb * 1.1, v_emis);
-  float d = v_dist * u_fogk;
-  float f = 1.0 - exp(-d * d);
+  float d = clamp((v_dist * u_fogk - 0.55) / 0.45, 0.0, 1.0);
+  float f = d * d * (3.0 - 2.0 * d);
   gl_FragColor = vec4(mix(c, u_fog, f), u_alpha);
 }";
 
@@ -319,7 +319,7 @@ impl Renderer {
             glUniform3f(self.wu.lcol, sky.light_col[0], sky.light_col[1], sky.light_col[2]);
             glUniform3f(self.wu.amb, sky.amb[0], sky.amb[1], sky.amb[2]);
             glUniform3f(self.wu.fog, sky.fog[0], sky.fog[1], sky.fog[2]);
-            glUniform1f(self.wu.fogk, 1.7 / fog_dist.max(1.0));
+            glUniform1f(self.wu.fogk, 1.0 / fog_dist.max(1.0));
             glUniform1f(self.wu.alpha, 1.0);
             glBindBuffer(ELEMENT_ARRAY_BUFFER, self.idx);
         }

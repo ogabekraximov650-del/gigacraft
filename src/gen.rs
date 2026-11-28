@@ -9,7 +9,7 @@ pub const CV: usize = (CS * CS * CS) as usize;
 /// Dengiz sathi (blok birligida; 1 blok = 25 sm).
 pub const SEA: i32 = 40;
 
-const TREE_CELL: i64 = 14;
+pub const TREE_CELL: i64 = 14;
 const CRYS_CELL: i64 = 80;
 
 #[derive(Clone, Copy)]
@@ -105,7 +105,7 @@ impl Gen {
         v
     }
 
-    fn tree_in_cell(&self, cx: i64, cz: i64) -> Option<Tree> {
+    pub fn tree_in_cell(&self, cx: i64, cz: i64) -> Option<Tree> {
         let hh = hash2(self.seed.wrapping_add(11), cx, cz);
         let x = cx * TREE_CELL + (hh % TREE_CELL as u32) as i64;
         let z = cz * TREE_CELL + ((hh >> 8) % TREE_CELL as u32) as i64;
@@ -128,7 +128,7 @@ impl Gen {
         })
     }
 
-    fn spires_in_cell(&self, cx: i64, cz: i64) -> Vec<Spire> {
+    pub fn spires_in_cell(&self, cx: i64, cz: i64) -> Vec<Spire> {
         let hh = hash2(self.seed.wrapping_add(21), cx, cz);
         if unit(hh) >= 0.09 {
             return Vec::new();

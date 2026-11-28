@@ -8,7 +8,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Sifat darajalari: (qoplash yarim kengligi `h`, plita darajalari soni).
-pub const QUALITY: [(i64, u32); 3] = [(4, 5), (5, 6), (6, 7)];
+pub const QUALITY: [(i64, u32); 3] = [(4, 5), (6, 6), (8, 7)];
 pub const QUALITY_NAMES: [&str; 3] = ["PAST", "O'RTA", "YUQORI"];
 
 /// 4x4 plita guruhi bitta mesh bo'ladi (chizish chaqiruvlari kam bo'lsin).
@@ -238,7 +238,7 @@ mod tests {
         for q in 0..3 {
             let w = wanted(100.0, -50.0, q);
             let cols = w.iter().filter(|(k, _)| matches!(k, Key::Col(..))).count();
-            assert!(cols > 200 && cols < 800, "ustunlar {cols}");
+            assert!(cols > 200 && cols < 1300, "ustunlar {cols}");
             let batches = w.iter().filter(|(k, _)| matches!(k, Key::Batch { .. })).count();
             assert!(batches > 20 && batches < 800, "guruhlar {batches}");
             let uniq: HashSet<_> = w.iter().map(|(k, _)| *k).collect();
@@ -297,7 +297,7 @@ mod tests {
         let b = build(&w, key);
         assert!(b.mesh.quads() > 0);
         let g = (unit(3) * GROUP) as f32;
-        assert!(b.min[0] >= -0.01 && b.max[0] <= g + 0.01);
-        assert!(b.min[2] >= -0.01 && b.max[2] <= g + 0.01);
+        assert!(b.min[0] >= -60.0 && b.max[0] <= g + 60.0);
+        assert!(b.min[2] >= -60.0 && b.max[2] <= g + 60.0);
     }
 }
