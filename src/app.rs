@@ -5,6 +5,11 @@ use crate::mesh::{bounds, mesh_column};
 use crate::render::{GpuMesh, Renderer, Stats, View};
 use crate::sky;
 use crate::stream::{Built, Key, Streamer, QUALITY};
+
+/// Dunyo yaratish yoki plita kodi o'zgarsa oshiriladi (diskdagi eski kesh avtomatik o'chadi).
+pub const CACHE_VERSION: u32 = 1;
+/// GPU dagi keshning eng ko'p to'rtburchak soni (sifat bo'yicha).
+const GPU_QUADS: [usize; 3] = [150_000, 300_000, 500_000];
 use crate::text::Atlas;
 use crate::ui::{self, Layout, Mode};
 use crate::world::World;
@@ -33,7 +38,11 @@ pub struct App {
     stale: HashMap<Key, f32>,
     dir: String,
     quality_applied: usize,
-    last_stream_pos: (f64, f64),
+    /// Oqim hisoblash nuqtasi: o'yinchi 24 blokdan ko'p uzoqlashgandagina siljiydi (halqalar tez-tez almashmasin).
+    anchor: (f64, f64),
+    last_anchor: (f64, f64),
+    last_used: HashMap<Key, u64>,
+    tick: u64,
     since_stream: f32,
     since_evict: f32,
     since_save: f32,
@@ -74,7 +83,12 @@ impl App {
             let _ = std::fs::write(&flag, b"1");
         }
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).clamp(1, 3);
-        let streamer = Streamer::new(world, workers);
+        let disk = if dir.is_empty() {
+            None
+        } else {
+            Some((format!("{dir}/cache"), format!("v{CACHE_VERSION}-s{SEED}")))
+        };
+        let streamer = Streamer::new(world, workers, disk);
         Ok(App {
             game,
             stats: Stats::default(),
@@ -85,7 +99,10 @@ impl App {
             stale: HashMap::new(),
             dir: dir.to_string(),
             quality_applied: usize::MAX,
-            last_stream_pos: (f64::MAX, f64::MAX),
+            anchor: (f64::MAX, f64::MAX),
+            last_anchor: (f64::MAX, f64::MAX),
+            last_used: HashMap::new(),
+            tick: 0,
             since_stream: 10.0,
             since_evict: 0.0,
             since_save: 0.0,
@@ -171,24 +188,26 @@ impl App {
         self.since_stream += dt;
         self.since_evict += dt;
         let p = self.game.player.pos;
-        let moved = ((p[0] - self.last_stream_pos.0).powi(2) + (p[2] - self.last_stream_pos.1).powi(2)).sqrt();
-        if self.quality_applied != self.game.quality || moved > 12.0 || self.since_stream > 1.5 {
-            if self.quality_applied != self.game.quality {
-                // sifat o'zgarsa hammasini qayta quramiz
-                let keys: Vec<Key> = self.scene.keys().copied().collect();
-                for k in keys {
-                    self.stale.insert(k, 0.0);
-                }
-                self.streamer.loaded.clear();
-                self.quality_applied = self.game.quality;
-            }
-            let unload = self.streamer.update(p[0], p[2], self.game.quality);
+        // Gisteresis: nuqta kichik harakatlarda qotib turadi
+        let far = (p[0] - self.anchor.0).abs().max((p[2] - self.anchor.1).abs());
+        if self.anchor.0 == f64::MAX || far > 24.0 {
+            self.anchor = (p[0], p[2]);
+        }
+        if self.quality_applied != self.game.quality || self.anchor != self.last_anchor || self.since_stream > 1.5 {
+            self.quality_applied = self.game.quality;
+            let have: HashSet<Key> = self.scene.keys().copied().collect();
+            let unload = self.streamer.update(self.anchor.0, self.anchor.1, self.game.quality, |k| have.contains(k));
             for k in unload {
                 if self.scene.contains_key(&k) {
                     self.stale.insert(k, 0.0);
                 }
             }
-            self.last_stream_pos = (p[0], p[2]);
+            // Yana kerak bo'lib qolgan keshdagi meshlar eskirgan ro'yxatdan chiqadi
+            let wanted: Vec<Key> = self.stale.keys().copied().filter(|k| self.streamer.is_wanted(k)).collect();
+            for k in wanted {
+                self.stale.remove(&k);
+            }
+            self.last_anchor = self.anchor;
             self.since_stream = 0.0;
         }
         if self.since_evict > 4.0 {
@@ -210,18 +229,22 @@ impl App {
                 break;
             }
         }
-        // Eskirgan meshlarni o'rniga yangilari tayyor bo'lgach (yoki uzoq kutilsa) olib tashlaymiz
+        // O'rniga yangisi tayyor bo'lgach eskisi chizilmaydi (lekin keshda qoladi: qaytsangiz tayyor turadi)
         let idle = self.streamer.pending() == 0;
-        let mut drop_keys = Vec::new();
+        let mut hide = Vec::new();
         for (k, age) in self.stale.iter_mut() {
             *age += dt;
             if (idle && *age > 0.4) || *age > 12.0 {
-                drop_keys.push(*k);
+                hide.push(*k);
             }
         }
-        for k in drop_keys {
+        for k in hide {
             self.stale.remove(&k);
-            self.drop_mesh(&k);
+        }
+        // GPU keshi chegarasi: eng uzoq vaqt kerak bo'lmaganlarni o'chiramiz
+        self.tick += 1;
+        if self.tick % 30 == 0 {
+            self.trim_gpu_cache();
         }
         // Tahrirlangan ustunlarni darhol qayta quramiz
         let cps: Vec<_> = self.game.dirty.drain(..).collect();
@@ -234,6 +257,45 @@ impl App {
                 self.put_mesh(Built { key, mesh, min, max });
             }
         }
+    }
+
+    fn is_visible(&self, k: &Key) -> bool {
+        self.streamer.is_wanted(k) || self.stale.contains_key(k)
+    }
+
+    fn trim_gpu_cache(&mut self) {
+        let now = self.tick;
+        let keys: Vec<Key> = self.scene.keys().copied().collect();
+        let mut total = 0usize;
+        for k in &keys {
+            if self.is_visible(k) {
+                self.last_used.insert(*k, now);
+            }
+            total += self.scene[k].quads;
+        }
+        let budget = GPU_QUADS[self.game.quality.min(2)];
+        if total <= budget {
+            return;
+        }
+        let mut cand: Vec<(u64, Key)> = keys
+            .iter()
+            .filter(|k| !self.is_visible(k))
+            .map(|k| (self.last_used.get(k).copied().unwrap_or(0), *k))
+            .collect();
+        cand.sort();
+        for (_, k) in cand {
+            if total <= budget {
+                break;
+            }
+            total = total.saturating_sub(self.scene.get(&k).map_or(0, |m| m.quads));
+            self.last_used.remove(&k);
+            self.streamer.loaded.remove(&k);
+            self.drop_mesh(&k);
+        }
+    }
+
+    pub fn cached_meshes(&self) -> usize {
+        self.scene.len()
     }
 
     fn loading_progress(&self) -> f32 {
@@ -285,7 +347,12 @@ impl App {
             h,
             far: fog * 1.15,
         };
-        let meshes: Vec<&GpuMesh> = self.scene.values().filter(|m| !m.is_empty()).collect();
+        let meshes: Vec<&GpuMesh> = self
+            .scene
+            .iter()
+            .filter(|(k, m)| !m.is_empty() && self.is_visible(k))
+            .map(|(_, m)| m)
+            .collect();
         let hl = if self.game.mode == Mode::Play && ready {
             self.game.target.map(|t| t.pos)
         } else {

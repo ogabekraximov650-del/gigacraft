@@ -2,6 +2,7 @@
 //! mesh qurishni fon oqimlariga beradi (o'yin kadrlarida qotish bo'lmasin), tayyor meshlarni qaytaradi.
 use crate::lod::{self, unit};
 use crate::mesh::{bounds, mesh_column, push_quad, MeshData};
+use crate::tilecache::TileCache;
 use crate::world::World;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -89,7 +90,7 @@ pub fn wanted(px: f64, pz: f64, quality: usize) -> Vec<(Key, f32)> {
     v
 }
 
-fn build(world: &World, key: Key) -> Built {
+fn build(world: &World, cache: &TileCache, key: Key) -> Built {
     match key {
         Key::Col(cx, cz) => {
             let mesh = mesh_column(world, cx, cz);
@@ -104,7 +105,7 @@ fn build(world: &World, key: Key) -> Built {
                     continue;
                 }
                 let (tx, tz) = (bx * GROUP + bit % GROUP, bz * GROUP + bit / GROUP);
-                let verts = lod::build_tile(&world.gen, level, tx, tz);
+                let verts = cache.get(&world.gen, level, tx, tz);
                 let (ox, oz) = (((tx - bx * GROUP) * size) as f32, ((tz - bz * GROUP) * size) as f32);
                 for q in verts.chunks_exact(4) {
                     let mut q4 = [q[0], q[1], q[2], q[3]];
@@ -122,7 +123,9 @@ fn build(world: &World, key: Key) -> Built {
 }
 
 impl Streamer {
-    pub fn new(world: Arc<World>, workers: usize) -> Streamer {
+    /// `disk` — (kesh papkasi, versiya) yoki `None` (faqat xotira keshi).
+    pub fn new(world: Arc<World>, workers: usize, disk: Option<(String, String)>) -> Streamer {
+        let cache = Arc::new(TileCache::new(disk));
         let q = Arc::new(Queue {
             m: Mutex::new(Shared {
                 jobs: Vec::new(),
@@ -133,7 +136,7 @@ impl Streamer {
         });
         let (tx, rx) = sync_channel::<Built>(48);
         for i in 0..workers.max(1) {
-            let (q, w, tx): (Arc<Queue>, Arc<World>, SyncSender<Built>) = (q.clone(), world.clone(), tx.clone());
+            let (q, w, tx, tc): (Arc<Queue>, Arc<World>, SyncSender<Built>, Arc<TileCache>) = (q.clone(), world.clone(), tx.clone(), cache.clone());
             let _ = std::thread::Builder::new().name(format!("mesh{i}")).spawn(move || loop {
                 let key = {
                     let mut g = q.m.lock().unwrap();
@@ -156,7 +159,7 @@ impl Streamer {
                         g = q.cv.wait(g).unwrap();
                     }
                 };
-                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(&w, key)));
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(&w, &tc, key)));
                 q.m.lock().unwrap().inflight.remove(&key);
                 if let Ok(b) = res {
                     if tx.send(b).is_err() {
@@ -174,9 +177,15 @@ impl Streamer {
     }
 
     /// Kerakli ishlar ro'yxatini yangilaydi. Endi kerak bo'lmagan yuklangan kalitlar qaytariladi (GPU dan o'chirish uchun).
-    pub fn update(&mut self, px: f64, pz: f64, quality: usize) -> Vec<Key> {
+    /// `have` — GPU keshida allaqachon bor kalitlar: ular qayta qurilmaydi, darhol "yuklangan" hisoblanadi.
+    pub fn update(&mut self, px: f64, pz: f64, quality: usize, have: impl Fn(&Key) -> bool) -> Vec<Key> {
         let list = wanted(px, pz, quality);
         self.want = list.iter().map(|(k, _)| *k).collect();
+        for (k, _) in &list {
+            if have(k) {
+                self.loaded.insert(*k);
+            }
+        }
         let unload: Vec<Key> = self.loaded.iter().filter(|k| !self.want.contains(k)).copied().collect();
         for k in &unload {
             self.loaded.remove(k);
@@ -272,8 +281,8 @@ mod tests {
     #[test]
     fn oqim_mesh_quradi_va_olib_tashlaydi() {
         let w = Arc::new(World::new(5));
-        let mut s = Streamer::new(w, 2);
-        let unload = s.update(0.0, 0.0, 0);
+        let mut s = Streamer::new(w, 2, None);
+        let unload = s.update(0.0, 0.0, 0, |_| false);
         assert!(unload.is_empty());
         let t0 = Instant::now();
         let mut got = Vec::new();
@@ -285,7 +294,7 @@ mod tests {
         // eng yaqin ustun oldin keladi
         assert!(got.iter().any(|b| matches!(b.key, Key::Col(..)) && b.mesh.quads() > 0));
         // uzoqqa ko'chsak eskilari olib tashlanadi
-        let unload = s.update(500000.0, 0.0, 0);
+        let unload = s.update(500000.0, 0.0, 0, |_| false);
         assert!(!unload.is_empty());
         assert!(s.loaded.is_empty());
     }
@@ -294,10 +303,24 @@ mod tests {
     fn plita_guruhi_cho_qqilari_chegarada() {
         let w = World::new(5);
         let key = Key::Batch { level: 3, bx: 1, bz: -1, mask: 0b0000_0000_0011_0001 };
-        let b = build(&w, key);
+        let b = build(&w, &TileCache::new(None), key);
         assert!(b.mesh.quads() > 0);
         let g = (unit(3) * GROUP) as f32;
         assert!(b.min[0] >= -60.0 && b.max[0] <= g + 60.0);
         assert!(b.min[2] >= -60.0 && b.max[2] <= g + 60.0);
+    }
+
+    #[test]
+    fn keshdagi_kalitlar_qayta_qurilmaydi() {
+        let w = Arc::new(World::new(5));
+        let mut s = Streamer::new(w, 1, None);
+        let cached: HashSet<Key> = wanted(0.0, 0.0, 0).into_iter().map(|(k, _)| k).collect();
+        let unload = s.update(0.0, 0.0, 0, |k| cached.contains(k));
+        assert!(unload.is_empty());
+        assert_eq!(s.pending(), 0, "keshdagilar uchun ish bo'lmasligi kerak");
+        assert_eq!(s.loaded.len(), cached.len());
+        // uzoqqa o'tsak hammasi "kerak emas" bo'ladi, lekin xabar beriladi
+        let unload = s.update(900000.0, 0.0, 0, |_| false);
+        assert_eq!(unload.len(), cached.len());
     }
 }

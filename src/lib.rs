@@ -22,6 +22,7 @@ pub mod render;
 pub mod sky;
 pub mod stream;
 pub mod text;
+pub mod tilecache;
 pub mod ui;
 pub mod world;
 
