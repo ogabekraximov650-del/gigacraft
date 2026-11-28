@@ -96,8 +96,14 @@ impl Player {
         self.pitch = (self.pitch - dy * sens).clamp(-1.55, 1.55);
     }
 
+    /// Devorlardan o'tadimi: tez uchishda yoki baland (200 blokdan) joyda.
     pub fn ghost(&self) -> bool {
-        self.flying && self.fly_level > 0
+        self.flying && (self.fly_level > 0 || altitude(self.pos) > 200.0)
+    }
+
+    /// Uchish tezligi koeffitsienti: balandlikka mutanosib (yerga nisbatan sezilarli tezlik bir xil bo'lsin).
+    pub fn fly_scale(&self) -> f64 {
+        (altitude(self.pos) / 40.0).max(1.0)
     }
 
     pub fn altitude(&self) -> f64 {
@@ -188,7 +194,7 @@ impl Player {
         self.in_water = w.block(&cell_at(head)) == WATER;
 
         if self.flying {
-            let sp = FLY_BASE * FLY_MULT[self.fly_level.min(FLY_MULT.len() - 1)];
+            let sp = FLY_BASE * FLY_MULT[self.fly_level.min(FLY_MULT.len() - 1)] * self.fly_scale();
             let mut v = d_add(d_mul(fwd, sy * sp), d_mul(right, sx * sp));
             if inp.jump {
                 v = d_add(v, d_mul(up, sp * 0.8));
@@ -197,7 +203,10 @@ impl Player {
             }
             self.vel = v;
             if self.ghost() {
-                self.pos = d_add(self.pos, d_mul(v, dt));
+                // Sayyora egriligi bo'ylab: balandlik faqat tepa/past tugmalari bilan o'zgaradi
+                let r_target = d_len(self.pos) + d_dot(v, up) * dt;
+                let moved = d_add(self.pos, d_mul(v, dt));
+                self.pos = d_mul(d_norm(moved), r_target);
             } else {
                 self.move_axis(w, right, basis, d_dot(v, right) * dt, false);
                 self.move_axis(w, fwd, basis, d_dot(v, fwd) * dt, false);
