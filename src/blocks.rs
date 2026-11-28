@@ -48,6 +48,21 @@ pub fn name(b: u8) -> &'static str {
     }
 }
 
+/// Qo'l bilan buzish vaqti (soniya), omon qolish rejimida. Asboblar (keyingi qadamda) uni qisqartiradi.
+pub fn hardness(b: u8) -> f32 {
+    match b {
+        GRASS | DRYGRASS => 0.9,
+        DIRT | SAND => 0.75,
+        SNOW | LEAF => 0.3,
+        LOG => 3.0,
+        PLANK => 2.0,
+        STONE => 3.0,
+        CRYSTAL => 2.0,
+        WHITE | PINK => 1.5,
+        _ => 1.0,
+    }
+}
+
 /// Blok rangi: face 0 — tepa, 1 — yon, 2 — past. Qiymatlar [0,1].
 pub fn color(b: u8, face: u8) -> [f32; 3] {
     match b {

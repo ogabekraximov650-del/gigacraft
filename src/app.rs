@@ -127,6 +127,7 @@ impl App {
     pub fn back(&mut self) -> bool {
         self.game.mode = match self.game.mode {
             Mode::Play => Mode::Pause,
+            Mode::Dead => Mode::Dead,
             _ => Mode::Play,
         };
         self.game.touches.clear();

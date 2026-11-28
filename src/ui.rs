@@ -34,11 +34,13 @@ pub enum Mode {
     Play,
     Inv,
     Pause,
+    Dead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseAct {
     Resume,
+    Mode,
     Quality,
     Day,
     Sunset,
@@ -108,19 +110,24 @@ impl Layout {
     }
 
     /// O'yin ekranidagi tugma (bor bo'lsa).
-    pub fn button_at(&self, x: f32, y: f32, flying: bool) -> Option<Btn> {
+    pub fn button_at(&self, x: f32, y: f32, flying: bool, survival: bool) -> Option<Btn> {
         let all = [
             (Btn::Pause, self.pause),
             (Btn::Inv, self.inv),
             (Btn::Place, self.place),
             (Btn::Break, self.brk),
             (Btn::Jump, self.jump),
-            (Btn::Fly, self.fly),
         ];
         for (b, sq) in all {
             if sq.hit(x, y) {
                 return Some(b);
             }
+        }
+        if survival {
+            return None;
+        }
+        if self.fly.hit(x, y) {
+            return Some(Btn::Fly);
         }
         if flying {
             if self.down.hit(x, y) {
@@ -135,7 +142,7 @@ impl Layout {
 
     // --- Pauza menyusi ---
     pub fn panel(&self) -> (f32, f32, f32, f32) {
-        let (pw, ph) = (900.0 * self.s, 760.0 * self.s);
+        let (pw, ph) = (900.0 * self.s, 900.0 * self.s);
         ((self.w - pw) * 0.5, (self.h - ph) * 0.5, pw, ph)
     }
 
@@ -147,21 +154,28 @@ impl Layout {
         let row = |i: f32| py + 170.0 * s + i * (bh + 28.0 * s);
         match a {
             PauseAct::Resume => (px + m, row(0.0), inner, bh),
-            PauseAct::Quality => (px + m, row(1.0), inner, bh),
-            PauseAct::Day => (px + m, row(2.0), inner / 3.0 - 14.0 * s, bh),
-            PauseAct::Sunset => (px + m + inner / 3.0 + 7.0 * s, row(2.0), inner / 3.0 - 14.0 * s, bh),
-            PauseAct::Night => (px + m + 2.0 * inner / 3.0 + 14.0 * s, row(2.0), inner / 3.0 - 14.0 * s, bh),
-            PauseAct::SensDown => (px + m, row(3.0), 150.0 * s, bh),
-            PauseAct::SensUp => (px + m + inner - 150.0 * s, row(3.0), 150.0 * s, bh),
+            PauseAct::Mode => (px + m, row(1.0), inner, bh),
+            PauseAct::Quality => (px + m, row(2.0), inner, bh),
+            PauseAct::Day => (px + m, row(3.0), inner / 3.0 - 14.0 * s, bh),
+            PauseAct::Sunset => (px + m + inner / 3.0 + 7.0 * s, row(3.0), inner / 3.0 - 14.0 * s, bh),
+            PauseAct::Night => (px + m + 2.0 * inner / 3.0 + 14.0 * s, row(3.0), inner / 3.0 - 14.0 * s, bh),
+            PauseAct::SensDown => (px + m, row(4.0), 150.0 * s, bh),
+            PauseAct::SensUp => (px + m + inner - 150.0 * s, row(4.0), 150.0 * s, bh),
         }
     }
 
     pub fn pause_at(&self, x: f32, y: f32) -> Option<PauseAct> {
         use PauseAct::*;
-        [Resume, Quality, Day, Sunset, Night, SensDown, SensUp].into_iter().find(|&a| {
+        [Resume, Mode, Quality, Day, Sunset, Night, SensDown, SensUp].into_iter().find(|&a| {
             let (bx, by, bw, bh) = self.pause_btn(a);
             x >= bx && x <= bx + bw && y >= by && y <= by + bh
         })
+    }
+
+    /// O'lim ekranidagi "Qayta tug'ilish" tugmasi.
+    pub fn respawn_btn(&self) -> (f32, f32, f32, f32) {
+        let (bw, bh) = (620.0 * self.s, 120.0 * self.s);
+        ((self.w - bw) * 0.5, self.h * 0.58, bw, bh)
     }
 
     // --- Blok tanlash oynasi ---
@@ -214,6 +228,13 @@ pub struct UiState {
     pub loading: f32,
     pub toast: Option<String>,
     pub underwater: bool,
+    pub survival: bool,
+    pub health: f32,
+    pub hunger: f32,
+    pub air: f32,
+    pub flash: f32,
+    /// Buzish jarayoni [0,1] (omon qolish rejimida).
+    pub break_frac: f32,
 }
 
 fn plate(h: &mut Hud, sq: Sq, fill: Col, line: Col, pressed: bool) {
@@ -293,9 +314,11 @@ pub fn draw(h: &mut Hud, l: &Layout, u: &UiState) {
     let (jx, jy, r) = (l.jump.cx, l.jump.cy, l.jump.r);
     h.tri([(jx, jy - r * 0.55), (jx - r * 0.5, jy + r * 0.05), (jx + r * 0.5, jy + r * 0.05)], WHITE);
     h.rect(jx - r * 0.2, jy, r * 0.4, r * 0.5, WHITE);
-    plate(h, l.fly, if u.flying { SIG } else { rgba(0, 0, 0, 160) }, rgba(255, 255, 255, 200), is_down(Btn::Fly));
-    h.text_c(l.fly.cx, l.fly.cy, 34.0 * s, "UCH", WHITE);
-    if u.flying {
+    if !u.survival {
+        plate(h, l.fly, if u.flying { SIG } else { rgba(0, 0, 0, 160) }, rgba(255, 255, 255, 200), is_down(Btn::Fly));
+        h.text_c(l.fly.cx, l.fly.cy, 34.0 * s, "UCH", WHITE);
+    }
+    if u.flying && !u.survival {
         plate(h, l.down, rgba(0, 0, 0, 160), rgba(255, 255, 255, 200), is_down(Btn::Down));
         let (dx, dy, r) = (l.down.cx, l.down.cy, l.down.r);
         h.tri([(dx, dy + r * 0.55), (dx - r * 0.5, dy - r * 0.05), (dx + r * 0.5, dy - r * 0.05)], WHITE);
@@ -316,9 +339,13 @@ pub fn draw(h: &mut Hud, l: &Layout, u: &UiState) {
         h.rrect((l.w - tw) * 0.5 - 30.0 * s, 200.0 * s, tw + 60.0 * s, 70.0 * s, 24.0 * s, rgba(0, 0, 0, 170));
         h.text_c(l.w * 0.5, 235.0 * s, 40.0 * s, t, WHITE);
     }
+    if u.survival {
+        draw_vitals(h, l, u);
+    }
     match u.mode {
         Mode::Pause => draw_pause(h, l, u),
         Mode::Inv => draw_inv(h, l, u),
+        Mode::Dead => draw_dead(h, l),
         Mode::Play => {}
     }
     if u.loading < 1.0 {
@@ -330,6 +357,70 @@ pub fn draw(h: &mut Hud, l: &Layout, u: &UiState) {
         h.rrect(bx, by, bw, bh, bh * 0.5, rgba(255, 255, 255, 40));
         h.rrect(bx, by, (bw * u.loading.clamp(0.0, 1.0)).max(bh), bh, bh * 0.5, SIG);
     }
+}
+
+/// Yurak (frac: 1 — to'liq, 0.5 — yarmi, 0 — bo'sh). Markaz (cx, cy), o'lcham r.
+fn heart(h: &mut Hud, cx: f32, cy: f32, r: f32, frac: f32) {
+    let red = rgba(226, 40, 52, 255);
+    let dark = rgba(60, 20, 30, 220);
+    let (l, rt) = (if frac >= 0.5 { red } else { dark }, if frac >= 1.0 { red } else { dark });
+    let k = r * 0.55;
+    h.circle(cx - k, cy - r * 0.25, k, l);
+    h.circle(cx + k, cy - r * 0.25, k, rt);
+    h.tri([(cx - r * 1.1, cy - r * 0.05), (cx, cy - r * 0.05), (cx, cy + r * 1.0)], l);
+    h.tri([(cx, cy - r * 0.05), (cx + r * 1.1, cy - r * 0.05), (cx, cy + r * 1.0)], rt);
+}
+
+/// Hayot, ochlik, havo pufakchalari, zarbadan keyingi qizil chaqnash va buzish jarayoni.
+fn draw_vitals(h: &mut Hud, l: &Layout, u: &UiState) {
+    let s = l.s;
+    if u.flash > 0.0 {
+        h.rect(0.0, 0.0, l.w, l.h, rgba(200, 0, 0, (u.flash * 90.0) as u8));
+    }
+    let tot = 9.0 * l.slot + 8.0 * l.slot_gap;
+    let step = (tot * 0.5 - 20.0 * s) / 10.0;
+    let r = (step * 0.42).min(22.0 * s);
+    let y = l.slot_y - 62.0 * s;
+    for i in 0..10 {
+        let frac = ((u.health - i as f32 * 2.0) / 2.0).clamp(0.0, 1.0);
+        let frac = if frac >= 1.0 { 1.0 } else if frac >= 0.5 { 0.5 } else { 0.0 };
+        heart(h, l.slot_x0 + r + i as f32 * step, y, r, frac);
+    }
+    // Ochlik: o'ng tomonda, o'ngdan chapga
+    for i in 0..10 {
+        let f = ((u.hunger - i as f32 * 2.0) / 2.0).clamp(0.0, 1.0);
+        let x = l.slot_x0 + tot - r - i as f32 * step;
+        h.circle(x, y, r * 0.85, rgba(60, 40, 20, 200));
+        if f > 0.0 {
+            h.circle(x, y, r * 0.85 * f.max(0.5), rgba(232, 150, 40, 255));
+        }
+    }
+    // Havo (suv ostida)
+    if u.air < 9.99 {
+        let n = (u.air / 10.0 * 10.0).ceil() as i32;
+        for i in 0..n.clamp(0, 10) {
+            let x = l.slot_x0 + tot - r - i as f32 * step;
+            h.ring(x, y - 2.0 * r - 6.0 * s, r * 0.7, 4.0 * s, rgba(140, 210, 255, 255));
+        }
+    }
+    // Buzish jarayoni
+    if u.break_frac > 0.01 {
+        let (cx, cy) = (l.w * 0.5, l.h * 0.5);
+        h.ring(cx, cy, 52.0 * s, 8.0 * s, rgba(255, 255, 255, 60));
+        let n = (u.break_frac.clamp(0.0, 1.0) * 24.0) as i32;
+        for k in 0..n {
+            let a = -std::f32::consts::FRAC_PI_2 + k as f32 / 24.0 * std::f32::consts::TAU;
+            h.circle(cx + 48.0 * s * a.cos(), cy + 48.0 * s * a.sin(), 6.0 * s, SIG);
+        }
+    }
+}
+
+fn draw_dead(h: &mut Hud, l: &Layout) {
+    let s = l.s;
+    h.rect(0.0, 0.0, l.w, l.h, rgba(90, 0, 10, 190));
+    h.text_c(l.w * 0.5, l.h * 0.36, 110.0 * s, "SIZ HALOK BO'LDINGIZ", WHITE);
+    let (x, y, w, bh) = l.respawn_btn();
+    button(h, x, y, w, bh, s, "QAYTA TUG'ILISH", SIG, WHITE);
 }
 
 fn draw_pause(h: &mut Hud, l: &Layout, u: &UiState) {
@@ -345,6 +436,7 @@ fn draw_pause(h: &mut Hud, l: &Layout, u: &UiState) {
         button(h, x, y, w, bh, s, label, fill, fg);
     };
     b(h, PauseAct::Resume, "DAVOM ETISH", SIG, WHITE);
+    b(h, PauseAct::Mode, if u.survival { "REJIM: OMON QOLISH" } else { "REJIM: IJODIY" }, dark, WHITE);
     b(h, PauseAct::Quality, &format!("SIFAT: {}", QUALITY_NAMES[u.quality.min(2)]), dark, WHITE);
     b(h, PauseAct::Day, "KUN", dark, WHITE);
     b(h, PauseAct::Sunset, "KECH", dark, WHITE);
@@ -404,21 +496,25 @@ mod tests {
     #[test]
     fn teginish_aniqlash() {
         let l = Layout::new(2400.0, 1080.0);
-        assert_eq!(l.button_at(l.place.cx, l.place.cy, false), Some(Btn::Place));
-        assert_eq!(l.button_at(l.brk.cx, l.brk.cy, false), Some(Btn::Break));
-        assert_eq!(l.button_at(l.down.cx, l.down.cy, false), None);
-        assert_eq!(l.button_at(l.down.cx, l.down.cy, true), Some(Btn::Down));
-        assert_eq!(l.button_at(1200.0, 300.0, true), None);
+        assert_eq!(l.button_at(l.place.cx, l.place.cy, false, false), Some(Btn::Place));
+        assert_eq!(l.button_at(l.brk.cx, l.brk.cy, false, false), Some(Btn::Break));
+        assert_eq!(l.button_at(l.down.cx, l.down.cy, false, false), None);
+        assert_eq!(l.button_at(l.down.cx, l.down.cy, true, false), Some(Btn::Down));
+        assert_eq!(l.button_at(1200.0, 300.0, true, false), None);
         let (x, y, w, _) = l.slot_rect(3);
         assert_eq!(l.slot_at(x + w * 0.5, y + w * 0.5), Some(3));
         assert_eq!(l.slot_at(5.0, 5.0), None);
+        // omon qolish rejimida uchish tugmalari yo'q
+        assert_eq!(l.button_at(l.fly.cx, l.fly.cy, false, true), None);
+        assert_eq!(l.button_at(l.fly.cx, l.fly.cy, false, false), Some(Btn::Fly));
+        assert_eq!(l.button_at(l.brk.cx, l.brk.cy, false, true), Some(Btn::Break));
     }
 
     #[test]
     fn menyu_va_blok_oynasi_tugmalari() {
         for &(w, h) in &[(2400.0f32, 1080.0f32), (1600.0, 720.0)] {
             let l = Layout::new(w, h);
-            for a in [PauseAct::Resume, PauseAct::Quality, PauseAct::Day, PauseAct::Sunset, PauseAct::Night, PauseAct::SensDown, PauseAct::SensUp] {
+            for a in [PauseAct::Resume, PauseAct::Mode, PauseAct::Quality, PauseAct::Day, PauseAct::Sunset, PauseAct::Night, PauseAct::SensDown, PauseAct::SensUp] {
                 let (x, y, bw, bh) = l.pause_btn(a);
                 assert_eq!(l.pause_at(x + bw * 0.5, y + bh * 0.5), Some(a));
                 let (px, py, pw, ph) = l.panel();

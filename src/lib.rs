@@ -27,6 +27,7 @@ pub mod stream;
 pub mod text;
 pub mod tilecache;
 pub mod ui;
+pub mod vitals;
 pub mod world;
 
 #[cfg(target_os = "android")]

@@ -6,6 +6,7 @@ use crate::player::{Input, Player, FLY_MULT};
 use crate::ray::{raycast, Hit};
 use crate::sky::{self, DAY_SECS};
 use crate::ui::*;
+use crate::vitals::Vitals;
 use crate::world::World;
 use std::sync::Arc;
 
@@ -45,6 +46,17 @@ pub struct Game {
     pub fps: f32,
     pub loading: f32,
     act_t: f32,
+    /// Omon qolish rejimi (hayot, ochlik, buzish vaqti, uchish yo'q).
+    pub survival: bool,
+    pub vitals: Vitals,
+    /// Qayta tug'ilish joyi.
+    pub spawn: D3,
+    airborne: bool,
+    peak_r: f64,
+    break_t: f32,
+    break_cell: Option<Cell>,
+    was_ground: bool,
+    prev_pos: D3,
 }
 
 /// O'yin sessiyalari orasida saqlanadigan holat.
@@ -58,6 +70,9 @@ pub struct Saved {
     pub time: f32,
     pub quality: usize,
     pub sens: f32,
+    pub survival: bool,
+    pub health: f32,
+    pub hunger: f32,
 }
 
 /// Boshlanish joyi: Toshkent (41.3° sh.k., 69.28° sh.u.) yoki eng yaqin quruqlik.
@@ -107,6 +122,15 @@ impl Game {
             fps: 0.0,
             loading: 0.0,
             act_t: 0.0,
+            survival: false,
+            vitals: Vitals::new(),
+            spawn,
+            airborne: false,
+            peak_r: 0.0,
+            break_t: 0.0,
+            break_cell: None,
+            was_ground: false,
+            prev_pos: spawn,
         };
         if let Some(s) = saved {
             g.player.pos = s.pos;
@@ -118,6 +142,16 @@ impl Game {
             g.time = s.time;
             g.quality = s.quality.min(2);
             g.sens = s.sens.clamp(0.4, 2.5);
+            g.survival = s.survival;
+            g.vitals.health = s.health.clamp(0.0, crate::vitals::MAX_HP);
+            g.vitals.hunger = s.hunger.clamp(0.0, crate::vitals::MAX_FOOD);
+            g.prev_pos = g.player.pos;
+            if g.survival {
+                g.player.flying = false;
+            }
+            if g.vitals.health <= 0.0 {
+                g.vitals.health = crate::vitals::MAX_HP;
+            }
         }
         g
     }
@@ -161,8 +195,14 @@ impl Game {
                     self.mode = Mode::Play;
                 }
             }
+            Mode::Dead => {
+                let (bx, by, bw, bh) = l.respawn_btn();
+                if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                    self.respawn();
+                }
+            }
             Mode::Play => {
-                if let Some(b) = l.button_at(x, y, self.player.flying) {
+                if let Some(b) = l.button_at(x, y, self.player.flying, self.survival) {
                     match b {
                         Btn::Pause => self.mode = Mode::Pause,
                         Btn::Inv => self.mode = Mode::Inv,
@@ -178,7 +218,9 @@ impl Game {
                         Btn::Break | Btn::Place => {
                             self.touches.push(Touch { id, role: Role::Btn(b), last: (x, y) });
                             if b == Btn::Break {
-                                self.break_block();
+                                if !self.survival {
+                                    self.break_block();
+                                }
                             } else {
                                 self.place_block();
                             }
@@ -233,6 +275,15 @@ impl Game {
     pub fn pause_action(&mut self, a: PauseAct) {
         match a {
             PauseAct::Resume => self.mode = Mode::Play,
+            PauseAct::Mode => {
+                self.survival = !self.survival;
+                if self.survival {
+                    self.player.flying = false;
+                    self.vitals.respawn();
+                }
+                let t = if self.survival { "OMON QOLISH REJIMI" } else { "IJODIY REJIM" };
+                self.say(t);
+            }
             PauseAct::Quality => self.quality = (self.quality + 1) % 3,
             PauseAct::Day => self.time = sky::PHASE_DAY,
             PauseAct::Sunset => self.time = sky::PHASE_SUNSET,
@@ -280,6 +331,15 @@ impl Game {
         self.aim();
     }
 
+    pub fn respawn(&mut self) {
+        self.player = Player::new(self.spawn);
+        self.vitals.respawn();
+        self.touches.clear();
+        self.airborne = false;
+        self.prev_pos = self.spawn;
+        self.mode = Mode::Play;
+    }
+
     pub fn update(&mut self, dt: f32, ready: bool) {
         self.toast = match self.toast.take() {
             Some((t, left)) if left - dt > 0.0 => Some((t, left - dt)),
@@ -307,17 +367,85 @@ impl Game {
             down: self.held(Btn::Down),
         };
         let w = self.world.clone();
+        if self.survival {
+            self.player.flying = false;
+        }
+        let was_ground = self.player.on_ground;
         self.player.update(&w, &inp, dt);
+        if self.survival {
+            self.survival_tick(dt, &inp, was_ground);
+        }
         self.aim();
+        self.survival_break(dt);
         self.act_t -= dt;
         if self.act_t <= 0.0 {
-            if self.held(Btn::Break) {
+            if self.held(Btn::Break) && !self.survival {
                 self.break_block();
                 self.act_t = 0.18;
             } else if self.held(Btn::Place) {
                 self.place_block();
                 self.act_t = 0.25;
             }
+        }
+    }
+
+    /// Omon qolish: charchash, tushish zarari, nafas, o'lim.
+    fn survival_tick(&mut self, dt: f32, inp: &Input, was_ground: bool) {
+        let pl = &self.player;
+        let meters = (d_len(d_sub(pl.pos, self.prev_pos)) / 4.0) as f32;
+        self.prev_pos = pl.pos;
+        if pl.on_ground || pl.in_water {
+            self.vitals.exhaust(meters * if pl.running { 0.1 } else if pl.in_water { 0.015 } else { 0.01 });
+        }
+        if inp.jump && was_ground {
+            self.vitals.exhaust(0.05);
+        }
+        // Tushish: yerdan ajralgan eng baland nuqtadan qo'nish joyigacha
+        let r = d_len(pl.pos);
+        if pl.on_ground || pl.in_water || pl.flying {
+            if self.airborne && pl.on_ground && !pl.in_water {
+                let dist = ((self.peak_r - r) / 4.0) as f32;
+                self.vitals.fall(dist);
+            }
+            self.airborne = false;
+            self.peak_r = r;
+        } else if !self.airborne {
+            self.airborne = true;
+            self.peak_r = r;
+        } else if r > self.peak_r {
+            self.peak_r = r;
+        }
+        let eye_water = self.world.block(&cell_at(self.player.eye())) == WATER;
+        self.vitals.tick(dt, eye_water);
+        if self.vitals.dead {
+            self.mode = Mode::Dead;
+            self.touches.clear();
+        }
+    }
+
+    /// Omon qolish rejimida blokni ushlab turib buzish (qattiqligiga qarab vaqt ketadi).
+    fn survival_break(&mut self, dt: f32) {
+        if !self.survival || !self.held(Btn::Break) {
+            self.break_t = 0.0;
+            self.break_cell = None;
+            return;
+        }
+        let Some(t) = self.target else {
+            self.break_t = 0.0;
+            self.break_cell = None;
+            return;
+        };
+        if self.break_cell != Some(t.cell) {
+            self.break_cell = Some(t.cell);
+            self.break_t = 0.0;
+        }
+        self.break_t += dt;
+        let need = hardness(self.world.block(&t.cell));
+        if self.break_t >= need {
+            self.break_block();
+            self.vitals.exhaust(0.025);
+            self.break_t = 0.0;
+            self.break_cell = None;
         }
     }
 
@@ -360,6 +488,15 @@ impl Game {
             loading: self.loading,
             toast: self.toast.as_ref().map(|t| t.0.clone()),
             underwater,
+            survival: self.survival,
+            health: self.vitals.health,
+            hunger: self.vitals.hunger,
+            air: self.vitals.air,
+            flash: self.vitals.flash,
+            break_frac: match self.break_cell {
+                Some(c) if self.survival => (self.break_t / hardness(self.world.block(&c))).clamp(0.0, 1.0),
+                _ => 0.0,
+            },
         }
     }
 
@@ -380,7 +517,7 @@ impl Game {
 
 /// Saqlash fayli: sarlavha + o'yinchi holati + tahrirlar.
 pub fn encode_save(s: &Saved, edits: &[u8]) -> Vec<u8> {
-    let mut o = b"GCS3".to_vec();
+    let mut o = b"GCS4".to_vec();
     for v in s.pos.iter().chain(s.heading.iter()) {
         o.extend_from_slice(&v.to_le_bytes());
     }
@@ -391,13 +528,16 @@ pub fn encode_save(s: &Saved, edits: &[u8]) -> Vec<u8> {
     o.extend_from_slice(&s.time.to_le_bytes());
     o.push(s.quality as u8);
     o.extend_from_slice(&s.sens.to_le_bytes());
+    o.push(s.survival as u8);
+    o.extend_from_slice(&s.health.to_le_bytes());
+    o.extend_from_slice(&s.hunger.to_le_bytes());
     o.extend_from_slice(&(edits.len() as u32).to_le_bytes());
     o.extend_from_slice(edits);
     o
 }
 
 pub fn decode_save(d: &[u8]) -> Option<(Saved, &[u8])> {
-    if d.len() < 4 + 48 + 4 + 1 + 9 + 1 + 4 + 1 + 4 + 4 || &d[0..4] != b"GCS3" {
+    if d.len() < 4 + 48 + 4 + 1 + 9 + 1 + 4 + 1 + 4 + 1 + 8 + 4 || &d[0..4] != b"GCS4" {
         return None;
     }
     let f64_at = |o: usize| f64::from_le_bytes(d[o..o + 8].try_into().unwrap());
@@ -421,16 +561,20 @@ pub fn decode_save(d: &[u8]) -> Option<(Saved, &[u8])> {
     o += 1;
     let sens = f32_at(o);
     o += 4;
+    let survival = d[o] != 0;
+    o += 1;
+    let (health, hunger) = (f32_at(o), f32_at(o + 4));
+    o += 8;
     let n = u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) as usize;
     o += 4;
     let edits = d.get(o..o + n)?;
-    if pos.iter().chain(heading.iter()).any(|v| !v.is_finite()) || !pitch.is_finite() || !time.is_finite() || !sens.is_finite() {
+    if pos.iter().chain(heading.iter()).any(|v| !v.is_finite()) || !pitch.is_finite() || !time.is_finite() || !sens.is_finite() || !health.is_finite() || !hunger.is_finite() {
         return None;
     }
     if d_len(pos) < 1000.0 || hotbar.iter().any(|&b| b >= COUNT) {
         return None;
     }
-    Some((Saved { pos, heading, pitch, flying, hotbar, sel, time, quality, sens }, edits))
+    Some((Saved { pos, heading, pitch, flying, hotbar, sel, time, quality, sens, survival, health, hunger }, edits))
 }
 
 #[cfg(test)]
@@ -599,6 +743,7 @@ mod tests {
         let (s2, e) = decode_save(&bytes).unwrap();
         assert_eq!(s2.pos, s.pos);
         assert_eq!(s2.heading, s.heading);
+        assert_eq!(s2.survival, s.survival);
         assert_eq!(s2.hotbar, s.hotbar);
         assert_eq!(e, b"abc");
         assert!(decode_save(&bytes[..10]).is_none());
@@ -612,5 +757,74 @@ mod tests {
         assert!(!g.player.collides(&w, g.player.pos), "devor ichida tug'ildi");
         let alt = g.player.altitude();
         assert!(alt > 500.0 && alt < 12000.0, "Toshkent balandligi {alt} blok");
+    }
+
+    #[test]
+    fn omon_qolishda_uchish_yoq_va_tushish_zarar_beradi() {
+        let mut g = game_on_floor();
+        let l = Layout::new(2400.0, 1080.0);
+        g.mode = Mode::Pause;
+        let (x, y, w, h) = l.pause_btn(PauseAct::Mode);
+        g.touch_down(1, x + w / 2.0, y + h / 2.0);
+        assert!(g.survival);
+        g.mode = Mode::Play;
+        // uchish tugmasi ishlamaydi
+        g.touch_down(1, l.fly.cx, l.fly.cy);
+        assert!(!g.player.flying);
+        // 10 m (40 blok) balanddan tushish: 7 birlik zarar
+        let up = g.player.up();
+        g.player.pos = d_add(g.player.pos, d_mul(up, 40.0));
+        for _ in 0..200 {
+            g.update(0.016, true);
+        }
+        assert!(g.player.on_ground);
+        let lost = crate::vitals::MAX_HP - g.vitals.health;
+        assert!(lost >= 5.0 && lost <= 8.0, "tushish zarari {lost}");
+    }
+
+    #[test]
+    fn ijodiy_rejimda_zarar_yoq() {
+        let mut g = game_on_floor();
+        let up = g.player.up();
+        g.player.pos = d_add(g.player.pos, d_mul(up, 60.0));
+        for _ in 0..200 {
+            g.update(0.016, true);
+        }
+        assert_eq!(g.vitals.health, crate::vitals::MAX_HP);
+    }
+
+    #[test]
+    fn omon_qolishda_buzish_vaqt_oladi() {
+        let mut g = game_on_floor();
+        g.survival = true;
+        g.update(0.016, true);
+        let t = g.target.expect("pol");
+        let l = Layout::new(2400.0, 1080.0);
+        g.touch_down(2, l.brk.cx, l.brk.cy);
+        assert_ne!(g.world.block(&t.cell), AIR, "darhol buzilmasligi kerak");
+        for _ in 0..90 {
+            g.update(0.016, true);
+        }
+        assert_ne!(g.world.block(&t.cell), AIR, "1.4 s da tosh buzilmasligi kerak");
+        for _ in 0..120 {
+            g.update(0.016, true);
+        }
+        assert_ne!(g.world.block(&t.cell), STONE, "3 s dan keyin buzilishi kerak");
+    }
+
+    #[test]
+    fn olim_va_qayta_tugilish() {
+        let mut g = game_on_floor();
+        g.survival = true;
+        let spawn = g.spawn;
+        g.vitals.damage(100.0);
+        g.update(0.016, true);
+        assert_eq!(g.mode, Mode::Dead);
+        let l = Layout::new(2400.0, 1080.0);
+        let (x, y, w, h) = l.respawn_btn();
+        g.touch_down(1, x + w / 2.0, y + h / 2.0);
+        assert_eq!(g.mode, Mode::Play);
+        assert_eq!(g.vitals.health, crate::vitals::MAX_HP);
+        assert!(d_len(d_sub(g.player.pos, spawn)) < 1e-6, "qayta tug'ilish joyi");
     }
 }
