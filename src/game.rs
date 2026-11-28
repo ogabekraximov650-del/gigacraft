@@ -511,6 +511,9 @@ impl Game {
             time: self.time,
             quality: self.quality,
             sens: self.sens,
+            survival: self.survival,
+            health: self.vitals.health,
+            hunger: self.vitals.hunger,
         }
     }
 }
