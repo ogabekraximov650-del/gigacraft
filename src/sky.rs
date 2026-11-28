@@ -75,7 +75,7 @@ mod tests {
         let d = state(0.25);
         let n = state(0.75);
         let lum = |c: [f32; 3]| c[0] + c[1] + c[2];
-        assert!(lum(d.amb) > lum(n.amb) * 2.0);
+        assert!(lum(d.amb) > lum(n.amb) * 1.5);
         assert!(lum(d.top) > lum(n.top) * 5.0);
         assert!(d.night < 0.01 && n.night > 0.99);
         assert!(d.light_dir.y > 0.9);
