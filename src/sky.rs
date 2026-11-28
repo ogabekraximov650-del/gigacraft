@@ -38,13 +38,13 @@ pub fn state(t: f32) -> SkyState {
     hor = lerp3(hor, hor_set, set * 0.9);
     let sun_i = smoothstep(-0.03, 0.20, e);
     let warm = lerp3([1.0, 0.55, 0.30], [1.0, 0.96, 0.88], smoothstep(0.05, 0.45, e));
-    let moon = [0.16, 0.19, 0.34];
+    let moon = [0.22, 0.26, 0.46];
     let (light_dir, light_col) = if e > -0.02 {
         (sun, [warm[0] * sun_i * 1.05, warm[1] * sun_i * 1.05, warm[2] * sun_i * 1.05])
     } else {
         (-sun, moon)
     };
-    let amb_night = [0.13, 0.14, 0.26];
+    let amb_night = [0.24, 0.26, 0.44];
     let amb_day = [0.50, 0.58, 0.78];
     let mut amb = lerp3(amb_night, amb_day, day);
     amb = lerp3(amb, [0.62, 0.45, 0.60], set * 0.5);

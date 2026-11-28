@@ -319,7 +319,7 @@ impl Renderer {
             glUniform3f(self.wu.lcol, sky.light_col[0], sky.light_col[1], sky.light_col[2]);
             glUniform3f(self.wu.amb, sky.amb[0], sky.amb[1], sky.amb[2]);
             glUniform3f(self.wu.fog, sky.fog[0], sky.fog[1], sky.fog[2]);
-            glUniform1f(self.wu.fogk, 2.0 / fog_dist.max(1.0));
+            glUniform1f(self.wu.fogk, 1.7 / fog_dist.max(1.0));
             glUniform1f(self.wu.alpha, 1.0);
             glBindBuffer(ELEMENT_ARRAY_BUFFER, self.idx);
         }
