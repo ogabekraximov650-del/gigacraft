@@ -156,6 +156,30 @@ pub fn view_basis(r: V3, u: V3, f: V3) -> M4 {
     m
 }
 
+/// Soya xaritasi uchun ortogonal matritsa (kamera markazida): `ldir` — yorug'lik tomon yo'nalish, `half` — yarim kenglik,
+/// `depth` — chuqurlik yarim oralig'i. Yorug'likka yaqin nuqta kichikroq chuqurlik oladi.
+pub fn light_matrix(ldir: V3, up_hint: V3, half: f32, depth: f32) -> M4 {
+    let z = ldir.norm();
+    let mut x = up_hint.cross(z);
+    if x.len() < 1e-4 {
+        x = v3(1.0, 0.0, 0.0).cross(z);
+    }
+    let x = x.norm();
+    let y = z.cross(x);
+    let mut m = [0.0; 16];
+    m[0] = x.x / half;
+    m[4] = x.y / half;
+    m[8] = x.z / half;
+    m[1] = y.x / half;
+    m[5] = y.y / half;
+    m[9] = y.z / half;
+    m[2] = -z.x / depth;
+    m[6] = -z.y / depth;
+    m[10] = -z.z / depth;
+    m[15] = 1.0;
+    m
+}
+
 /// a * b (ustun bo'yicha matritsalar).
 pub fn mul(a: &M4, b: &M4) -> M4 {
     let mut r = [0.0; 16];

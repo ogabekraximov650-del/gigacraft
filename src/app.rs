@@ -345,13 +345,13 @@ impl App {
         let horizon = self.horizon();
         let (r, cu, f) = pl.camera_basis();
         let view = View {
-            pos: pl.eye(),
+            pos: pl.eye_render(),
             right: d_f32(r),
             up: d_f32(cu),
             fwd: d_f32(f),
             local_up: up,
             atm: (-alt / 60_000.0).exp() as f32,
-            fov: self.fov,
+            fov: self.fov + if pl.running { 0.07 } else { 0.0 },
             w,
             h,
             near: (alt * 0.004).clamp(0.4, 500_000.0) as f32,
@@ -364,7 +364,17 @@ impl App {
             .map(|(_, m)| m)
             .collect();
         let hl: Option<(D3, Vec<Vertex>)> = if self.game.mode == Mode::Play && ready { self.game.target.map(|t| cell_box(&t.cell)) } else { None };
-        self.stats = self.renderer.draw_scene(&view, &sky_state, horizon.max(6000.0) as f32, &meshes, hl.as_ref());
+        let shadows_on = self.game.quality >= 1 && ready;
+        let shadow_meshes: Vec<&GpuMesh> = if shadows_on {
+            self.scene
+                .iter()
+                .filter(|(k, m)| matches!(k, Key::Col(..)) && !m.is_empty() && self.streamer.is_wanted(k) && d_len(d_sub(m.origin, view.pos)) < 300.0)
+                .map(|(_, m)| m)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.stats = self.renderer.draw_scene(&view, &sky_state, horizon.max(6000.0) as f32, &meshes, hl.as_ref(), &shadow_meshes);
         let layout = Layout::new(w as f32, h as f32);
         let state = self.game.ui_state();
         let mut hud = Hud::new(&self.atlas);

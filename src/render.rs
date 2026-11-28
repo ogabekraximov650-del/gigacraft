@@ -8,30 +8,76 @@ use crate::stream::Built;
 use crate::text::Atlas;
 use std::ffi::c_void;
 
+pub const SHADOW_SIZE: i32 = 1024;
+/// Soya xaritasining yarim kengligi (blok): o'yinchi atrofida ~50 m.
+pub const SHADOW_HALF: f32 = 200.0;
+
 const WORLD_VS: &str = "
 attribute vec3 a_pos; attribute vec4 a_col; attribute vec4 a_nrm;
 uniform mat4 u_vp; uniform vec3 u_off;
-varying vec4 v_col; varying vec3 v_nrm; varying float v_dist; varying float v_emis;
+varying vec4 v_col; varying vec3 v_nrm; varying float v_dist; varying float v_emis; varying vec3 v_rel;
 void main(){
   vec3 p = a_pos + u_off;
+  v_rel = p;
   gl_Position = u_vp * vec4(p, 1.0);
   v_col = a_col; v_nrm = a_nrm.xyz; v_emis = a_nrm.w; v_dist = length(p);
 }";
 
 const WORLD_FS: &str = "
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
-varying vec4 v_col; varying vec3 v_nrm; varying float v_dist; varying float v_emis;
+#endif
+varying vec4 v_col; varying vec3 v_nrm; varying float v_dist; varying float v_emis; varying vec3 v_rel;
 uniform vec3 u_ldir; uniform vec3 u_lcol; uniform vec3 u_amb; uniform vec3 u_fog; uniform vec3 u_up;
 uniform float u_fogk; uniform float u_alpha; uniform float u_fogamt;
+uniform mat4 u_lvp; uniform sampler2D u_sm; uniform float u_shadow;
+float unpack(vec4 c){ return dot(c, vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0)); }
 void main(){
   vec3 n = normalize(v_nrm);
   float ndl = max(dot(n, u_ldir), 0.0);
-  vec3 light = u_amb * (0.72 + 0.28 * dot(n, u_up)) * 0.85 + u_lcol * ndl * 0.62;
+  float sh = 1.0;
+  if (u_shadow > 0.5 && ndl > 0.0 && v_emis < 0.5) {
+    vec4 sc = u_lvp * vec4(v_rel, 1.0);
+    vec3 pc = sc.xyz * 0.5 + 0.5;
+    if (pc.x > 0.01 && pc.x < 0.99 && pc.y > 0.01 && pc.y < 0.99 && pc.z < 0.99) {
+      float bias = 0.0012 + (1.0 - ndl) * 0.004;
+      float s = 0.0;
+      for (int i = 0; i < 4; i++) {
+        vec2 o = vec2(i == 0 || i == 2 ? -1.0 : 1.0, i < 2 ? -1.0 : 1.0) * 0.0009;
+        s += (pc.z - bias > unpack(texture2D(u_sm, pc.xy + o))) ? 0.0 : 1.0;
+      }
+      sh = mix(0.40, 1.0, s * 0.25);
+    }
+  }
+  vec3 light = u_amb * (0.72 + 0.28 * dot(n, u_up)) * 0.85 + u_lcol * ndl * 0.62 * sh;
   vec3 c = v_col.rgb * light * v_col.a;
   c = mix(c, v_col.rgb * 1.1, v_emis);
   float d = clamp((v_dist * u_fogk - 0.55) / 0.45, 0.0, 1.0);
   float f = d * d * (3.0 - 2.0 * d) * u_fogamt;
-  gl_FragColor = vec4(mix(c, u_fog, f), u_alpha);
+  // Havo tumani: uzoqdagi narsa ko'kimtir, quyosh tomonda yorug'roq (Rayleigh/Mie sochilishi)
+  vec3 vd = normalize(v_rel);
+  float sun = pow(max(dot(vd, u_ldir), 0.0), 5.0);
+  vec3 fogc = u_fog * vec3(0.92, 0.98, 1.06) + u_lcol * sun * 0.35;
+  c = mix(c, c * vec3(0.86, 0.93, 1.08), min(f * 1.4, 1.0));
+  gl_FragColor = vec4(mix(c, fogc, f), u_alpha);
+}";
+
+const SH_VS: &str = "
+attribute vec3 a_pos; uniform mat4 u_lvp; uniform vec3 u_off;
+void main(){ gl_Position = u_lvp * vec4(a_pos + u_off, 1.0); }";
+
+const SH_FS: &str = "
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+void main(){
+  vec4 enc = fract(gl_FragCoord.z * vec4(1.0, 255.0, 65025.0, 16581375.0));
+  enc -= enc.yzww * vec4(1.0/255.0, 1.0/255.0, 1.0/255.0, 0.0);
+  gl_FragColor = enc;
 }";
 
 const SKY_VS: &str = "
@@ -169,6 +215,9 @@ struct WorldU {
     alpha: i32,
     up: i32,
     fogamt: i32,
+    lvp: i32,
+    sm: i32,
+    shadow: i32,
 }
 
 pub struct Renderer {
@@ -184,6 +233,12 @@ pub struct Renderer {
     sky_vbo: u32,
     dyn_vbo: u32,
     tex: u32,
+    sh_prog: u32,
+    sh_lvp: i32,
+    sh_off: i32,
+    sh_fbo: u32,
+    sh_tex: u32,
+    sh_ok: bool,
 }
 
 fn check(what: &str) -> Result<(), String> {
@@ -212,6 +267,9 @@ impl Renderer {
             alpha: uniform(world_p, "u_alpha"),
             up: uniform(world_p, "u_up"),
             fogamt: uniform(world_p, "u_fogamt"),
+            lvp: uniform(world_p, "u_lvp"),
+            sm: uniform(world_p, "u_sm"),
+            shadow: uniform(world_p, "u_shadow"),
         };
         let names = ["u_fwd", "u_right", "u_camup", "u_tan", "u_sun", "u_top", "u_hor", "u_night", "u_up", "u_atm", "u_sunel", "u_unused"];
         let mut sky_u = [0i32; 12];
@@ -247,6 +305,31 @@ impl Renderer {
             glTexParameteri(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE);
             glTexParameteri(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE);
         }
+        let sh_prog = program(SH_VS, SH_FS, &["a_pos"])?;
+        let (mut sh_fbo, mut sh_tex, mut sh_rb) = (0u32, 0u32, 0u32);
+        let mut sh_ok = false;
+        unsafe {
+            glGenTextures(1, &mut sh_tex);
+            glBindTexture(TEXTURE_2D, sh_tex);
+            glTexImage2D(TEXTURE_2D, 0, RGBA as i32, SHADOW_SIZE, SHADOW_SIZE, 0, RGBA, UNSIGNED_BYTE, std::ptr::null());
+            glTexParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST);
+            glTexParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST);
+            glTexParameteri(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE);
+            glTexParameteri(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE);
+            glGenRenderbuffers(1, &mut sh_rb);
+            glBindRenderbuffer(RENDERBUFFER, sh_rb);
+            glRenderbufferStorage(RENDERBUFFER, DEPTH_COMPONENT16, SHADOW_SIZE, SHADOW_SIZE);
+            glGenFramebuffers(1, &mut sh_fbo);
+            glBindFramebuffer(FRAMEBUFFER, sh_fbo);
+            glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, sh_tex, 0);
+            glFramebufferRenderbuffer(FRAMEBUFFER, DEPTH_ATTACHMENT, RENDERBUFFER, sh_rb);
+            if glCheckFramebufferStatus(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE {
+                sh_ok = true;
+            }
+            glBindFramebuffer(FRAMEBUFFER, 0);
+            glBindTexture(TEXTURE_2D, 0);
+        }
+        let _ = unsafe { glGetError() };
         check("boshlash")?;
         Ok(Renderer {
             world_p,
@@ -261,6 +344,12 @@ impl Renderer {
             sky_vbo,
             dyn_vbo,
             tex,
+            sh_off: uniform(sh_prog, "u_off"),
+            sh_lvp: uniform(sh_prog, "u_lvp"),
+            sh_prog,
+            sh_fbo,
+            sh_tex,
+            sh_ok,
         })
     }
 
@@ -310,8 +399,37 @@ impl Renderer {
         fog_dist: f32,
         meshes: &[&GpuMesh],
         highlight: Option<&(D3, Vec<Vertex>)>,
+        shadow_meshes: &[&GpuMesh],
     ) -> Stats {
         let mut st = Stats::default();
+        // Soya xaritasi: yaqin ustunlar quyosh tomondan chiziladi
+        let use_shadow = self.sh_ok && !shadow_meshes.is_empty() && sky.light_dir.dot(v.local_up) > 0.08 && v.atm > 0.5;
+        let lvp = light_matrix(sky.light_dir, v.up, SHADOW_HALF, SHADOW_HALF * 6.0);
+        if use_shadow {
+            unsafe {
+                glBindFramebuffer(FRAMEBUFFER, self.sh_fbo);
+                glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+                glClearColor(1.0, 1.0, 1.0, 1.0);
+                glClear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+                glDisable(BLEND);
+                glDisable(CULL_FACE);
+                glEnable(DEPTH_TEST);
+                glDepthFunc(LEQUAL);
+                glDepthMask(1);
+                glUseProgram(self.sh_prog);
+                glUniformMatrix4fv(self.sh_lvp, 1, 0, lvp.as_ptr());
+                glBindBuffer(ELEMENT_ARRAY_BUFFER, self.idx);
+            }
+            for m in shadow_meshes {
+                let off = [(m.origin[0] - v.pos[0]) as f32, (m.origin[1] - v.pos[1]) as f32, (m.origin[2] - v.pos[2]) as f32];
+                unsafe { glUniform3f(self.sh_off, off[0], off[1], off[2]) };
+                for &(vbo, n) in &m.opaque {
+                    self.set_world_attribs(vbo);
+                    unsafe { glDrawElements(TRIANGLES, n, UNSIGNED_SHORT, std::ptr::null()) };
+                }
+            }
+            unsafe { glBindFramebuffer(FRAMEBUFFER, 0) };
+        }
         unsafe {
             glViewport(0, 0, v.w, v.h);
             glClearColor(sky.hor[0], sky.hor[1], sky.hor[2], 1.0);
@@ -337,6 +455,12 @@ impl Renderer {
             glUniform1f(self.wu.fogk, 1.0 / fog_dist.max(1.0));
             glUniform1f(self.wu.alpha, 1.0);
             glUniform3f(self.wu.up, v.local_up.x, v.local_up.y, v.local_up.z);
+            glUniformMatrix4fv(self.wu.lvp, 1, 0, lvp.as_ptr());
+            glUniform1f(self.wu.shadow, if use_shadow { 1.0 } else { 0.0 });
+            glActiveTexture(TEXTURE0 + 1);
+            glBindTexture(TEXTURE_2D, self.sh_tex);
+            glUniform1i(self.wu.sm, 1);
+            glActiveTexture(TEXTURE0);
             glUniform1f(self.wu.fogamt, v.atm);
             glBindBuffer(ELEMENT_ARRAY_BUFFER, self.idx);
         }

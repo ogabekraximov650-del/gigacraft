@@ -12,8 +12,12 @@ pub const HEIGHT: f64 = 7.0;
 /// Ko'z balandligi oyoqdan.
 pub const EYE: f64 = 6.4;
 pub const WALK: f64 = 17.2; // 4.3 m/s
-pub const GRAVITY: f64 = 128.0;
-pub const JUMP_V: f64 = 36.0; // ~5 blok = 1.25 m
+/// Haqiqiy og'irlik kuchi tezlanishi: 9.8 m/s^2 = 39.2 blok/s^2.
+pub const GRAVITY: f64 = 39.2;
+/// Odamning sakrashi ~ 60 sm (2.5 blok).
+pub const JUMP_V: f64 = 14.0;
+/// Yugurish tezligi koeffitsienti (joystik oxirigacha surilganda): 6.9 m/s.
+pub const RUN: f64 = 1.6;
 pub const STEP_UP: f64 = 2.0; // 50 sm gacha pog'onaga o'zi chiqadi
 /// Uchish tezligi ko'paytirgichlari. 0-darajadan boshqasida devorlardan o'tadi.
 pub const FLY_MULT: [f64; 8] = [1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0];
@@ -40,6 +44,12 @@ pub struct Player {
     pub flying: bool,
     pub fly_level: usize,
     pub in_water: bool,
+    /// Yugurmoqda.
+    pub running: bool,
+    /// Kamera tebranishi fazasi va kuchi, tushishdagi egilish (faqat ko'rinish uchun).
+    pub bob_phase: f64,
+    pub bob_amp: f64,
+    pub land_dip: f64,
 }
 
 /// Joyi `pos` bo'lgan o'yinchi uchun tegma asos: (o'ng, tepa, oldinga).
@@ -55,7 +65,7 @@ impl Player {
         let up = d_norm(pos);
         let r = if up[1].abs() > 0.95 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
         let heading = d_norm(d_sub(r, d_mul(up, d_dot(r, up))));
-        Player { pos, vel: [0.0; 3], heading, pitch: 0.0, on_ground: false, flying: false, fly_level: 0, in_water: false }
+        Player { pos, vel: [0.0; 3], heading, pitch: 0.0, on_ground: false, flying: false, fly_level: 0, in_water: false, running: false, bob_phase: 0.0, bob_amp: 0.0, land_dip: 0.0 }
     }
 
     pub fn up(&self) -> D3 {
@@ -64,6 +74,14 @@ impl Player {
 
     pub fn eye(&self) -> D3 {
         d_add(self.pos, d_mul(self.up(), EYE))
+    }
+
+    /// Chizish uchun ko'z nuqtasi: yurganda tebranadi, qattiq tushganda pastga egiladi.
+    pub fn eye_render(&self) -> D3 {
+        let (right, up, _) = tangent_basis(self.pos, self.heading);
+        let by = self.bob_phase.sin() * 0.16 * self.bob_amp - self.land_dip;
+        let bx = (self.bob_phase * 0.5).cos() * 0.10 * self.bob_amp;
+        d_add(self.eye(), d_add(d_mul(up, by), d_mul(right, bx)))
     }
 
     /// Kamera asosi: (o'ng, tepa, oldinga) — qarash burchagi bilan.
@@ -213,17 +231,40 @@ impl Player {
                 self.move_axis(w, up, basis, d_dot(v, up) * dt, false);
             }
             self.on_ground = false;
+            self.running = false;
+            self.bob_amp *= 0.9;
+            self.land_dip *= 0.9;
             return;
         }
 
-        let speed = if self.in_water { WALK * 0.55 } else { WALK };
+        let mag = (sx * sx + sy * sy).sqrt();
+        self.running = mag > 0.92 && self.on_ground && !self.in_water;
+        let speed = if self.in_water {
+            WALK * 0.55
+        } else if self.running {
+            WALK * RUN
+        } else {
+            WALK
+        };
         let (mut vr, mut vf, mut vu) = (d_dot(self.vel, right), d_dot(self.vel, fwd), d_dot(self.vel, up));
-        let k = if self.on_ground || self.in_water { 14.0 } else { 3.5 };
+        // Qor ustida sirpanchiq; daryoda oqim olib ketadi
+        let under = w.block(&cell_at(d_sub(self.pos, d_mul(up, 0.2))));
+        let k = if self.in_water {
+            14.0
+        } else if self.on_ground && under == crate::blocks::SNOW {
+            2.5
+        } else if self.on_ground {
+            14.0
+        } else {
+            3.5
+        };
         let a = (k * dt).min(1.0);
-        vr += (sx * speed - vr) * a;
-        vf += (sy * speed - vf) * a;
+        let flow = if self.in_water { w.gen.river_flow(up).map_or([0.0; 3], |f| d_mul(f, 9.0)) } else { [0.0; 3] };
+        vr += (sx * speed + d_dot(flow, right) - vr) * a;
+        vf += (sy * speed + d_dot(flow, fwd) - vf) * a;
+        let vu_before = vu;
         if self.in_water {
-            vu -= GRAVITY * 0.25 * dt;
+            vu -= GRAVITY * 0.8 * dt;
             vu *= 1.0 - (2.5 * dt).min(0.5);
             if inp.jump {
                 vu = 22.0;
@@ -236,10 +277,14 @@ impl Player {
                 vu = JUMP_V;
             }
         }
+        let was_ground = self.on_ground;
         self.on_ground = false;
         if self.move_axis(w, up, basis, vu * dt, false) {
             if vu < 0.0 {
                 self.on_ground = true;
+                if !was_ground && vu_before < -9.0 {
+                    self.land_dip = (self.land_dip + (-vu_before) * 0.012).min(1.2);
+                }
             }
             vu = 0.0;
         }
@@ -257,6 +302,12 @@ impl Player {
                 self.on_ground = true;
             }
         }
+        // Kamera tebranishi: yurish tezligiga mutanosib; havoda va suvda so'nadi
+        let vh = (vr * vr + vf * vf).sqrt();
+        let target = if self.on_ground { (vh / WALK).min(1.6) } else { 0.0 };
+        self.bob_amp += (target - self.bob_amp) * (8.0 * dt).min(1.0);
+        self.bob_phase += vh * dt * 0.17 * std::f64::consts::TAU * if self.on_ground { 1.0 } else { 0.0 };
+        self.land_dip *= (1.0 - 6.0 * dt).max(0.0);
         // Ko'p yurgandan keyin asos yangilanadi (egrilik)
         self.heading = tangent_basis(self.pos, self.heading).2;
     }
@@ -330,7 +381,7 @@ mod tests {
             maxr = maxr.max(d_len(p.pos));
         }
         let h = maxr - base;
-        assert!(h > 4.3 && h < 5.8, "sakrash {h} blok");
+        assert!(h > 2.0 && h < 3.4, "sakrash {h} blok");
     }
 
     #[test]

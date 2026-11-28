@@ -5,6 +5,7 @@ use crate::earth;
 use crate::math::{smoothstep, D3};
 use crate::noise::*;
 use crate::planet::*;
+use crate::rivers;
 
 pub const CV: usize = 4096;
 const R: f64 = SEA_R as f64;
@@ -22,6 +23,8 @@ pub struct Gen {
 pub struct ColInfo {
     /// Sirt qatlami (eng yuqori qattiq blokning radiusi).
     pub s: Vec<i64>,
+    /// Suv sathi qatlami (okeanda — dengiz sathi; ko'l va daryoda — o'z sathi).
+    pub w: Vec<i64>,
     /// Sirt turi (GRASS/SAND/SNOW/STONE).
     pub kind: Vec<u8>,
 }
@@ -30,6 +33,19 @@ impl ColInfo {
     pub fn span(&self) -> (i64, i64) {
         (*self.s.iter().min().unwrap(), *self.s.iter().max().unwrap())
     }
+
+    pub fn wmax(&self) -> i64 {
+        *self.w.iter().max().unwrap()
+    }
+}
+
+/// Relyef namunasi: balandlik, sirt bloki, tur va suv sathi (hammasi dengiz sathiga nisbatan blokda).
+#[derive(Clone, Copy, Debug)]
+pub struct Terr {
+    pub h: i64,
+    pub kind: u8,
+    pub bio: u8,
+    pub wl: i64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,11 +84,18 @@ impl Gen {
         smoothstep(0.82, 0.98, d[1].abs() as f32)
     }
 
-    /// Haqiqiy Yer xaritasi bo'yicha: (dengiz sathidan balandlik blokda, sirt bloki, tur).
-    pub fn terrain(&self, d: D3) -> (i64, u8, u8) {
-        let (el, bio) = earth::get().sample(d);
+    /// Haqiqiy Yer xaritasi bo'yicha relyef: okean, ko'llar, daryolar, tog'lar, biomlar.
+    pub fn terrain(&self, d: D3) -> Terr {
+        let sm = earth::get().sample_full(d);
+        let (el, bio) = (sm.el, sm.bio);
         let hills = self.fb(d, 101, 1400.0, 4);
         let detail = self.fb(d, 202, 90.0, 3);
+        // Ko'l: qirg'oq chizig'i shovqin bilan o'yilgan
+        if el > 0.0 && sm.lake > 0.15 && sm.lake + (hills - 0.5) * 0.5 + (detail - 0.5) * 0.15 > 0.5 {
+            let wl = (sm.lake_level * 4.0).round() as i64;
+            let h = wl - 40 + ((detail - 0.5) * 8.0) as i64;
+            return Terr { h, kind: SAND, bio: earth::LAKE, wl };
+        }
         let h: f32 = if el <= 0.0 {
             // Okean: sayoz shelf (75 m gacha), chuqur joylar tekis tub
             let depth = (-el * 4.0).min(300.0);
@@ -84,11 +107,29 @@ impl Gen {
             let mount = smoothstep(400.0, 2500.0, el) * rid * rid * base * 0.3;
             base + (hills - 0.5) * 120.0 * rough + (detail - 0.5) * 16.0 * (0.5 + 0.5 * rough) + mount
         };
-        let hi = h.floor() as i64;
+        let mut hi = h.floor() as i64;
+        let mut wl = 0i64;
+        let mut river = false;
+        if el > 0.0 && hi > 0 {
+            let (lat, lon) = earth::lat_lon(d);
+            if let Some(r) = rivers::get().near(lat, lon) {
+                let t = r.dist / r.half;
+                let f = smoothstep(0.7, 2.4, t as f32) as f64;
+                let bank = hi;
+                hi = ((bank - 6) as f64 * (1.0 - f) + bank as f64 * f).round() as i64;
+                if t < 1.0 {
+                    wl = bank - 1;
+                    river = true;
+                }
+                if t < 1.1 {
+                    river = true;
+                }
+            }
+        }
         let polar = self.polar(d);
         let elev_m = hi as f32 / 4.0;
         let rock_n = vnoise3(self.seed.wrapping_add(606), d[0] * R / 60.0, d[1] * R / 60.0, d[2] * R / 60.0);
-        let kind = if hi < 0 {
+        let kind = if hi < 0 || river {
             SAND
         } else if bio == earth::ICE || elev_m > 4600.0 - 2200.0 * polar {
             SNOW
@@ -101,12 +142,23 @@ impl Gen {
         } else {
             GRASS
         };
-        (hi, kind, bio)
+        Terr { h: hi, kind, bio, wl }
     }
 
     /// Dengiz sathidan balandlik (blokda), yo'nalish bo'yicha uzluksiz.
     pub fn height_dir(&self, d: D3) -> f32 {
-        self.terrain(d).0 as f32
+        self.terrain(d).h as f32
+    }
+
+    /// Daryo kanalidagi oqim yo'nalishi (dunyo koordinatalarida, birlik), kanalda bo'lmasa `None`.
+    pub fn river_flow(&self, d: D3) -> Option<D3> {
+        let (lat, lon) = earth::lat_lon(d);
+        let r = rivers::get().near(lat, lon)?;
+        if r.dist >= r.half {
+            return None;
+        }
+        let (e, n) = rivers::east_north(d);
+        Some([e[0] * r.flow.0 + n[0] * r.flow.1, e[1] * r.flow.0 + n[1] * r.flow.1, e[2] * r.flow.0 + n[2] * r.flow.1])
     }
 
     /// Daraxt zichligi [0, 0.6]: tur va mahalliy shovqin bo'yicha.
@@ -127,22 +179,24 @@ impl Gen {
     /// Yuz va ustun (cu, cv) uchun sirt ma'lumoti.
     pub fn column(&self, f: u8, cu: i32, cv: i32) -> ColInfo {
         let mut s = vec![0; 256];
+        let mut w = vec![0; 256];
         let mut kind = vec![0; 256];
         for lv in 0..16i64 {
             for lu in 0..16i64 {
                 let d = dir(f, (cu as i64 * 16 + lu) as f64 + 0.5, (cv as i64 * 16 + lv) as f64 + 0.5);
-                let (h, k, _) = self.terrain(d);
-                s[(lu + lv * 16) as usize] = SEA_R + h;
-                kind[(lu + lv * 16) as usize] = k;
+                let t = self.terrain(d);
+                s[(lu + lv * 16) as usize] = SEA_R + t.h;
+                w[(lu + lv * 16) as usize] = SEA_R + t.wl;
+                kind[(lu + lv * 16) as usize] = t.kind;
             }
         }
-        ColInfo { s, kind }
+        ColInfo { s, w, kind }
     }
 
     /// Bitta (yuz, u, v) blok ustuning sirt qatlami va turi.
     pub fn surf_at(&self, f: u8, u: i64, v: i64) -> (i64, u8) {
-        let (h, k, _) = self.terrain(dir(f, u as f64 + 0.5, v as f64 + 0.5));
-        (SEA_R + h, k)
+        let t = self.terrain(dir(f, u as f64 + 0.5, v as f64 + 0.5));
+        (SEA_R + t.h, t.kind)
     }
 
     pub fn tree_in_cell(&self, f: u8, cx: i64, cz: i64) -> Option<Tree> {
@@ -154,11 +208,11 @@ impl Gen {
             return None;
         }
         let d = dir(f, x as f64 + 0.5, z as f64 + 0.5);
-        let (h, kind, bio) = self.terrain(d);
-        if unit(hash2(salt.wrapping_add(1), cx, cz)) >= self.tree_density(d, kind, bio) {
+        let t = self.terrain(d);
+        if t.wl > t.h || unit(hash2(salt.wrapping_add(1), cx, cz)) >= self.tree_density(d, t.kind, t.bio) {
             return None;
         }
-        let base = SEA_R + h;
+        let base = SEA_R + t.h;
         Some(Tree {
             f,
             x,
@@ -212,6 +266,7 @@ impl Gen {
         for lv in 0..16usize {
             for lu in 0..16usize {
                 let s = col.s[lu + lv * 16];
+                let wlay = col.w[lu + lv * 16];
                 let surf = col.kind[lu + lv * 16];
                 let sub = match surf {
                     GRASS | DRYGRASS => DIRT,
@@ -227,7 +282,7 @@ impl Gen {
                 for lr in 0..16usize {
                     let layer = r0 + lr as i64;
                     let v = if layer > s {
-                        if layer <= SEA_R {
+                        if layer <= wlay {
                             WATER
                         } else {
                             AIR
@@ -481,16 +536,42 @@ mod tests {
     fn haqiqiy_xarita_relyefga_tasir_qiladi() {
         let g = Gen::new(1);
         // Okean tubi tekis (-300), Tinch okeanida
-        let (h, k, b) = g.terrain(earth::latlon_dir(0.0, 180.0));
-        assert!(h <= -250 && k == SAND && b == earth::WATER, "{h} {k} {b}");
+        let t = g.terrain(earth::latlon_dir(0.0, 180.0));
+        assert!(t.h <= -250 && t.kind == SAND && t.bio == earth::WATER, "{t:?}");
         // Himolay baland
-        let (h2, _, _) = g.terrain(earth::latlon_dir(28.0, 87.0));
-        assert!(h2 > 8000, "Himolay balandligi {h2}");
+        let t2 = g.terrain(earth::latlon_dir(28.0, 87.0));
+        assert!(t2.h > 8000, "Himolay balandligi {t2:?}");
         // Toshkent: quruq o't (dasht), dengiz sathidan 1000 blokdan baland
-        let (h3, k3, _) = g.terrain(earth::latlon_dir(41.3, 69.28));
-        assert!(h3 > 1000 && (k3 == DRYGRASS || k3 == SAND), "Toshkent {h3} {k3}");
+        let t3 = g.terrain(earth::latlon_dir(41.3, 69.28));
+        assert!(t3.h > 1000 && (t3.kind == DRYGRASS || t3.kind == SAND), "Toshkent {t3:?}");
         // Grenlandiya muzligi — qor
-        let (_, k4, _) = g.terrain(earth::latlon_dir(72.0, 320.0));
-        assert_eq!(k4, SNOW);
+        let t4 = g.terrain(earth::latlon_dir(72.0, 320.0));
+        assert_eq!(t4.kind, SNOW);
+    }
+
+    #[test]
+    fn koller_va_daryolar_suv_bilan_toladi() {
+        let g = Gen::new(1);
+        // Baykal ko'li: suv sathi quruqlikdan baland, tubi pastda
+        let mut lake = None;
+        for i in 0..400 {
+            let t = g.terrain(earth::latlon_dir(53.0 + (i % 20) as f64 * 0.1, 107.0 + (i / 20) as f64 * 0.1));
+            if t.bio == earth::LAKE {
+                lake = Some(t);
+                break;
+            }
+        }
+        let t = lake.expect("Baykal topilmadi");
+        assert!(t.wl > t.h + 20 && t.wl > 800, "{t:?}");
+        // Daryo: biror joyda kanal (wl > h) topiladi
+        let mut river = 0;
+        for i in 0..6000 {
+            let d = earth::latlon_dir(36.0 + (i % 100) as f64 * 0.02, 66.0 + (i / 100) as f64 * 0.02);
+            let t = g.terrain(d);
+            if t.wl > 0 && t.wl > t.h && t.bio != earth::LAKE {
+                river += 1;
+            }
+        }
+        assert!(river > 0, "Amudaryo kanali topilmadi");
     }
 }

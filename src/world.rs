@@ -55,8 +55,9 @@ impl World {
 
     /// Chizish kerak bo'lgan radial bo'laklar oralig'i (ikkalasi ham kiradi).
     pub fn section_range(&self, f: u8, cu: i32, cv: i32) -> (i32, i32) {
-        let (lo, hi) = self.col(f, cu, cv).span();
-        ((lo - 2).div_euclid(16) as i32, (hi.max(SEA_R) + 75).div_euclid(16) as i32)
+        let col = self.col(f, cu, cv);
+        let (lo, hi) = col.span();
+        ((lo - 2).div_euclid(16) as i32, (hi.max(col.wmax()) + 75).div_euclid(16) as i32)
     }
 
     pub fn chunk(&self, cp: CP) -> Arc<Chunk> {

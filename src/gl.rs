@@ -48,6 +48,14 @@ extern "C" {
     pub fn glGetError() -> u32;
     pub fn glReadPixels(x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, data: *mut c_void);
     pub fn glFinish();
+    pub fn glGenFramebuffers(n: i32, out: *mut u32);
+    pub fn glBindFramebuffer(t: u32, fb: u32);
+    pub fn glFramebufferTexture2D(t: u32, attach: u32, textarget: u32, tex: u32, level: i32);
+    pub fn glGenRenderbuffers(n: i32, out: *mut u32);
+    pub fn glBindRenderbuffer(t: u32, rb: u32);
+    pub fn glRenderbufferStorage(t: u32, fmt: u32, w: i32, h: i32);
+    pub fn glFramebufferRenderbuffer(t: u32, attach: u32, rbt: u32, rb: u32);
+    pub fn glCheckFramebufferStatus(t: u32) -> u32;
 }
 
 pub const VERTEX_SHADER: u32 = 0x8B31;
@@ -82,6 +90,13 @@ pub const ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
 pub const COLOR_BUFFER_BIT: u32 = 0x4000;
 pub const DEPTH_BUFFER_BIT: u32 = 0x100;
 pub const LEQUAL: u32 = 0x0203;
+pub const FRAMEBUFFER: u32 = 0x8D40;
+pub const RENDERBUFFER: u32 = 0x8D41;
+pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;
+pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
+pub const DEPTH_COMPONENT16: u32 = 0x81A5;
+pub const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+pub const NEAREST: i32 = 0x2600;
 
 fn shader(kind: u32, src: &str) -> Result<u32, String> {
     unsafe {

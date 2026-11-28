@@ -42,6 +42,11 @@ fn wait_loaded(app: &mut App, secs: u64) {
     }
 }
 
+fn teleport(app: &mut App, lat: f64, lon: f64, alt: f64) {
+    let d = gigacraft::earth::latlon_dir(lat, lon);
+    app.game.player.pos = gigacraft::math::d_mul(d, gigacraft::planet::SEA_R as f64 + alt);
+}
+
 fn set_alt(app: &mut App, alt: f64) {
     let up = gigacraft::math::d_norm(app.game.player.pos);
     app.game.player.pos = gigacraft::math::d_mul(up, gigacraft::planet::SEA_R as f64 + alt);
@@ -129,6 +134,29 @@ fn ekran_rasmlari() {
     app.draw(W, H);
     save("7-yuqori-sifat", &app.read_pixels(W, H));
     eprintln!("yuqori sifat: chizildi {} / uchburchak {}", app.stats.drawn, app.stats.tris);
+
+    // 7b. Soyalar: yerga yaqin, quyosh past
+    app.game.quality = 1;
+    app.game.player.flying = false;
+    set_alt(&mut app, ground + 1.0);
+    app.game.player.pitch = -0.35;
+    app.game.time = 0.08;
+    wait_loaded(&mut app, 200);
+    app.step(W, H, 0.016);
+    app.draw(W, H);
+    save("10-soya", &app.read_pixels(W, H));
+
+    // 7c. Ko'l (Gyuron) va daryo (Nil) ustidan
+    app.game.player.flying = true;
+    teleport(&mut app, 45.0, 280.0, 700.0);
+    app.game.player.pitch = -0.5;
+    wait_loaded(&mut app, 200);
+    app.draw(W, H);
+    save("11-kol", &app.read_pixels(W, H));
+    teleport(&mut app, 26.0, 32.0, 500.0);
+    wait_loaded(&mut app, 200);
+    app.draw(W, H);
+    save("12-nil", &app.read_pixels(W, H));
 
     // 8. Yuqori atmosfera (20 km) va 9. kosmosdan sayyora (10 000 km)
     app.game.quality = 0;

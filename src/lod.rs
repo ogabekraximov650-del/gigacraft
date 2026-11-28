@@ -66,10 +66,10 @@ const WATER_DEEP: [f32; 3] = [0.07, 0.20, 0.50];
 
 /// Uzoqdan ko'rinadigan sirt rangi (h — dengiz sathidan butun balandlik, kind — sirt bloki, bio — iqlim turi).
 #[allow(clippy::too_many_arguments)]
-pub fn terrain_color(g: &Gen, d: D3, h: i64, kind: u8, bio: u8, a: i64, b: i64, cell: i64) -> [f32; 3] {
+pub fn terrain_color(g: &Gen, d: D3, h: i64, wl: i64, kind: u8, bio: u8, a: i64, b: i64, cell: i64) -> [f32; 3] {
     let var = 0.97 + 0.06 * unit01(hash2(5, a.div_euclid(cell), b.div_euclid(cell)));
-    if h < 0 {
-        let depth = (-h) as f32;
+    if h < wl {
+        let depth = (wl - h) as f32;
         if depth < 5.0 {
             return lerp3(color(SAND, 0), WATER_SHALLOW, depth / 5.0);
         }
@@ -162,18 +162,20 @@ pub fn build_tile(g: &Gen, lf: Leaf) -> Vec<Vertex> {
     // Har bir katak — bitta "ustun" (yaqindagi bloklar kabi pog'onali). Atrofida bir qator qo'shimcha katak.
     let mut top = vec![0f64; m * m];
     let mut hint = vec![0i64; m * m];
+    let mut wls = vec![0i64; m * m];
     let mut kinds = vec![0u8; m * m];
     let mut bios = vec![0u8; m * m];
     for j in 0..m {
         for i in 0..m {
             let a = (iu0 + (i as i64 - 1) * cell) as f64 + cell as f64 * 0.5;
             let b = (iv0 + (j as i64 - 1) * cell) as f64 + cell as f64 * 0.5;
-            let (h, kd, bo) = g.terrain(dir(lf.f, a, b));
-            hint[j * m + i] = h;
-            kinds[j * m + i] = kd;
-            bios[j * m + i] = bo;
+            let t = g.terrain(dir(lf.f, a, b));
+            hint[j * m + i] = t.h;
+            wls[j * m + i] = t.wl;
+            kinds[j * m + i] = t.kind;
+            bios[j * m + i] = t.bio;
             // Yaqindagi bloklar bilan bir xil: quruqlik tepasi h+1, suv yuzasi +0.9
-            top[j * m + i] = SEA_R as f64 + if h < 0 { 0.9 } else { h as f64 + 1.0 };
+            top[j * m + i] = SEA_R as f64 + if t.h < t.wl { t.wl as f64 + 0.9 } else { t.h as f64 + 1.0 };
         }
     }
     let skirt = cell as f64 * 3.0 + 6.0;
@@ -182,14 +184,14 @@ pub fn build_tile(g: &Gen, lf: Leaf) -> Vec<Vertex> {
     for cj in 1..=n {
         for ci in 1..=n {
             let idx = cj * m + ci;
-            let (t, h) = (top[idx], hint[idx]);
+            let (t, h, wl) = (top[idx], hint[idx], wls[idx]);
             let (a0, b0) = (iu0 + (ci as i64 - 1) * cell, iv0 + (cj as i64 - 1) * cell);
             let (a1, b1) = (a0 + cell, b0 + cell);
             let (ca, cb) = (a0 as f64 + cell as f64 * 0.5, b0 as f64 + cell as f64 * 0.5);
             let dc = dir(lf.f, ca, cb);
             let (kd, bo) = (kinds[idx], bios[idx]);
-            let tcol = terrain_color(g, dc, h, kd, bo, a0, b0, cell);
-            let scol = if h < 0 {
+            let tcol = terrain_color(g, dc, h, wl, kd, bo, a0, b0, cell);
+            let scol = if h < wl {
                 tcol
             } else {
                 let c = match kd {
@@ -337,9 +339,9 @@ mod tests {
             let f = (i % 6) as u8;
             let (u, v) = (3000 + i * 9_000_001 % (N - 6000), 3000 + i * 6_000_007 % (N - 6000));
             let d = dir(f, u as f64 + 0.5, v as f64 + 0.5);
-            let (h, kd, bo) = g.terrain(d);
-            if h < -80 {
-                let c = terrain_color(&g, d, h, kd, bo, u, v, 4);
+            let t = g.terrain(d);
+            if t.h < -80 {
+                let c = terrain_color(&g, d, t.h, t.wl, t.kind, t.bio, u, v, 4);
                 assert!(c[2] > c[0], "okean ko'k bo'lishi kerak: {:?}", c);
                 return;
             }
