@@ -1,0 +1,132 @@
+//! Ko'rinmas (pbuffer) OpenGL ES kontekstida haqiqiy kadrlarni chizadi va rasmga oladi (CI'da Mesa llvmpipe).
+use gigacraft::{app::App, egl::Egl, png::encode_rgba, sky, ui::Mode};
+use std::time::{Duration, Instant};
+
+const W: i32 = 1280;
+const H: i32 = 576;
+
+fn save(name: &str, px: &[u8]) {
+    if let Ok(d) = std::env::var("GIGA_SNAP_DIR") {
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(format!("{d}/{name}.png"), encode_rgba(W as u32, H as u32, px)).unwrap();
+    }
+}
+
+fn px(img: &[u8], x: i32, y: i32) -> [f32; 3] {
+    let i = ((y * W + x) * 4) as usize;
+    [img[i] as f32, img[i + 1] as f32, img[i + 2] as f32]
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn wait_loaded(app: &mut App, secs: u64) {
+    let t0 = Instant::now();
+    let mut quiet = 0;
+    while t0.elapsed() < Duration::from_secs(secs) {
+        app.step(W, H, 0.016);
+        std::thread::sleep(Duration::from_millis(3));
+        if app.pending() == 0 && app.game.loading >= 1.0 {
+            quiet += 1;
+            if quiet > 5 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+    }
+}
+
+#[test]
+fn ekran_rasmlari() {
+    let mut egl = match Egl::new(true) {
+        Ok(e) => e,
+        Err(e) => {
+            if std::env::var("GIGA_REQUIRE_GL").is_ok() {
+                panic!("EGL ishga tushmadi: {e}");
+            }
+            eprintln!("EGL yo'q ({e}) — rasm testi o'tkazib yuborildi");
+            return;
+        }
+    };
+    egl.make_pbuffer(W, H).expect("pbuffer");
+    let mut app = App::new("").expect("ilova");
+    app.game.quality = 0;
+    let t0 = Instant::now();
+    wait_loaded(&mut app, 300);
+    eprintln!("yuklash: {:?}, meshlar: {}", t0.elapsed(), app.loaded_meshes());
+    assert!(app.loaded_meshes() > 100, "mesh kam: {}", app.loaded_meshes());
+
+    // 1. Kun
+    app.game.time = sky::PHASE_DAY;
+    app.game.player.pitch = -0.12;
+    app.step(W, H, 0.016);
+    app.draw(W, H);
+    let day = app.read_pixels(W, H);
+    save("1-kun", &day);
+    eprintln!("kun: chizildi {} / kesildi {} / uchburchak {}", app.stats.drawn, app.stats.culled, app.stats.tris);
+    assert!(app.stats.drawn > 20 && app.stats.tris > 10_000);
+
+    // 2. Kech va 3. Tun
+    app.game.time = sky::PHASE_SUNSET + 0.02;
+    app.draw(W, H);
+    let sunset = app.read_pixels(W, H);
+    save("2-kech", &sunset);
+    app.game.time = sky::PHASE_NIGHT;
+    app.draw(W, H);
+    let night = app.read_pixels(W, H);
+    save("3-tun", &night);
+
+    // Osmon (yuqori markaz) kunduzi tundan ancha yorqin; kechqurun issiq
+    let top_day = px(&day, W / 2, 8);
+    let top_night = px(&night, W / 2, 8);
+    assert!(luma(top_day) > luma(top_night) * 3.0, "kun/tun farqi yo'q: {:?} {:?}", top_day, top_night);
+    // Tepa va pastki qism (yer) farq qiladi
+    let ground = px(&day, W / 2 + 150, H - 190);
+    assert!(dist(top_day, ground) > 25.0, "yer va osmon bir xil: {:?} {:?}", top_day, ground);
+    // Rasm bir xil rang emas
+    let mut distinct = std::collections::HashSet::new();
+    for y in (0..H).step_by(9) {
+        for x in (0..W).step_by(9) {
+            let c = px(&day, x, y);
+            distinct.insert(((c[0] / 8.0) as i32, (c[1] / 8.0) as i32, (c[2] / 8.0) as i32));
+        }
+    }
+    assert!(distinct.len() > 40, "rasm bir xil: {} rang", distinct.len());
+    // HUD: "Qo'yish" tugmasi to'q sariq
+    let s = H as f32 / 1080.0;
+    let (bx, by) = (W as f32 - 164.0 * s - 100.0 * s, H as f32 - 204.0 * s);
+    let b = px(&day, bx as i32, by as i32);
+    assert!(b[0] > 170.0 && b[2] < 80.0, "HUD tugmasi yo'q: {:?}", b);
+
+    // 4. Baland uchish (uzoq relyef va sifat darajalari)
+    app.game.time = sky::PHASE_DAY;
+    app.game.player.flying = true;
+    app.game.player.pos[1] += 450.0;
+    app.game.player.pitch = -0.42;
+    wait_loaded(&mut app, 120);
+    app.draw(W, H);
+    let high = app.read_pixels(W, H);
+    save("4-balandlik", &high);
+
+    // 5. Pauza menyusi va 6. blok oynasi
+    app.game.mode = Mode::Pause;
+    app.draw(W, H);
+    save("5-pauza", &app.read_pixels(W, H));
+    app.game.mode = Mode::Inv;
+    app.draw(W, H);
+    save("6-bloklar", &app.read_pixels(W, H));
+    app.game.mode = Mode::Play;
+
+    // 7. Yuqori sifat (uzoq ko'rinish)
+    app.game.quality = 2;
+    wait_loaded(&mut app, 300);
+    app.draw(W, H);
+    save("7-yuqori-sifat", &app.read_pixels(W, H));
+    eprintln!("yuqori sifat: chizildi {} / uchburchak {}", app.stats.drawn, app.stats.tris);
+}

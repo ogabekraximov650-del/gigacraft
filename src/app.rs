@@ -1,0 +1,267 @@
+//! Ilova: o'yin mantig'i + oqim bilan yuklash + GPU resurslari. Platformadan mustaqil (Android'da ham, testlarda ham shu).
+use crate::game::{decode_save, encode_save, Game};
+use crate::hud::Hud;
+use crate::mesh::{bounds, mesh_column};
+use crate::render::{GpuMesh, Renderer, Stats, View};
+use crate::sky;
+use crate::stream::{Built, Key, Streamer, QUALITY};
+use crate::text::Atlas;
+use crate::ui::{self, Layout, Mode};
+use crate::world::World;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+pub const SEED: u32 = 20_261_128;
+const FONT: &[u8] = include_bytes!("../assets/font.ttf");
+
+pub enum TouchEv {
+    Down(i32, f32, f32),
+    Move(i32, f32, f32),
+    Up(i32),
+    Cancel,
+}
+
+pub struct App {
+    pub game: Game,
+    pub stats: Stats,
+    renderer: Renderer,
+    atlas: Atlas,
+    streamer: Streamer,
+    scene: HashMap<Key, GpuMesh>,
+    dir: String,
+    quality_applied: usize,
+    last_stream_pos: (f64, f64),
+    since_stream: f32,
+    since_evict: f32,
+    since_save: f32,
+    started: Instant,
+    pub fov: f32,
+}
+
+fn save_path(dir: &str) -> String {
+    format!("{dir}/world.bin")
+}
+
+impl App {
+    /// GL konteksti joriy bo'lishi shart. `dir` — saqlash papkasi (bo'sh bo'lsa saqlanmaydi).
+    pub fn new(dir: &str) -> Result<App, String> {
+        let world = Arc::new(World::new(SEED));
+        let mut saved = None;
+        if !dir.is_empty() {
+            if let Ok(bytes) = std::fs::read(save_path(dir)) {
+                if let Some((s, edits)) = decode_save(&bytes) {
+                    world.load_edits(edits);
+                    saved = Some(s);
+                }
+            }
+        }
+        let atlas = Atlas::build(FONT, 48.0).ok_or("shrift atlasi qurilmadi")?;
+        let renderer = Renderer::new(&atlas)?;
+        let game = Game::new(world.clone(), saved);
+        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).clamp(1, 3);
+        let streamer = Streamer::new(world, workers);
+        Ok(App {
+            game,
+            stats: Stats::default(),
+            renderer,
+            atlas,
+            streamer,
+            scene: HashMap::new(),
+            dir: dir.to_string(),
+            quality_applied: usize::MAX,
+            last_stream_pos: (f64::MAX, f64::MAX),
+            since_stream: 10.0,
+            since_evict: 0.0,
+            since_save: 0.0,
+            started: Instant::now(),
+            fov: 1.15,
+        })
+    }
+
+    pub fn touch(&mut self, e: TouchEv) {
+        match e {
+            TouchEv::Down(id, x, y) => self.game.touch_down(id, x, y),
+            TouchEv::Move(id, x, y) => self.game.touch_move(id, x, y),
+            TouchEv::Up(id) => self.game.touch_up(id),
+            TouchEv::Cancel => self.game.touch_cancel_all(),
+        }
+    }
+
+    /// Orqaga tugmasi: pauza/blok oynasini ochadi yoki yopadi. Har doim ishlatiladi (`true`).
+    pub fn back(&mut self) -> bool {
+        self.game.mode = match self.game.mode {
+            Mode::Play => Mode::Pause,
+            _ => Mode::Play,
+        };
+        self.game.touches.clear();
+        true
+    }
+
+    pub fn save(&mut self) {
+        if self.dir.is_empty() {
+            return;
+        }
+        let bytes = encode_save(&self.game.saved(), &self.game.world.save_edits());
+        let tmp = format!("{}.tmp", save_path(&self.dir));
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, save_path(&self.dir));
+        }
+        self.since_save = 0.0;
+    }
+
+    pub fn pending(&self) -> usize {
+        self.streamer.pending()
+    }
+
+    pub fn loaded_meshes(&self) -> usize {
+        self.scene.len()
+    }
+
+    /// Ko'rinish masofasi (blok): tuman va uzoq kesim tekisligi shunga bog'liq.
+    pub fn view_dist(&self) -> f32 {
+        let (h, levels) = QUALITY[self.game.quality.min(2)];
+        (h as f32) * 32.0 * (1u64 << levels) as f32 * 0.92
+    }
+
+    fn drop_mesh(&mut self, k: &Key) {
+        if let Some(mut m) = self.scene.remove(k) {
+            m.free();
+        }
+    }
+
+    fn put_mesh(&mut self, b: Built) {
+        let k = b.key;
+        let m = GpuMesh::upload(&b);
+        if let Some(mut old) = self.scene.insert(k, m) {
+            old.free();
+        }
+    }
+
+    fn update_streaming(&mut self, dt: f32) {
+        self.since_stream += dt;
+        self.since_evict += dt;
+        let p = self.game.player.pos;
+        let moved = ((p[0] - self.last_stream_pos.0).powi(2) + (p[2] - self.last_stream_pos.1).powi(2)).sqrt();
+        if self.quality_applied != self.game.quality || moved > 12.0 || self.since_stream > 1.5 {
+            if self.quality_applied != self.game.quality {
+                // sifat o'zgarsa hammasini qayta quramiz
+                let keys: Vec<Key> = self.scene.keys().copied().collect();
+                for k in keys {
+                    self.drop_mesh(&k);
+                }
+                self.streamer.loaded.clear();
+                self.quality_applied = self.game.quality;
+            }
+            let unload = self.streamer.update(p[0], p[2], self.game.quality);
+            for k in unload {
+                self.drop_mesh(&k);
+            }
+            self.last_stream_pos = (p[0], p[2]);
+            self.since_stream = 0.0;
+        }
+        if self.since_evict > 4.0 {
+            let (h, _) = QUALITY[self.game.quality.min(2)];
+            self.game.world.evict((p[0] / 16.0).floor() as i32, (p[2] / 16.0).floor() as i32, (h * 2 + 8) as i32);
+            self.since_evict = 0.0;
+        }
+        // GPU ga yuklash: kadr vaqtini ushlab turish uchun cheklangan
+        let t0 = Instant::now();
+        loop {
+            let got = self.streamer.poll(1);
+            if got.is_empty() {
+                break;
+            }
+            for b in got {
+                self.put_mesh(b);
+            }
+            if t0.elapsed().as_micros() > 4000 {
+                break;
+            }
+        }
+        // Tahrirlangan ustunlarni darhol qayta quramiz
+        let cps: Vec<_> = self.game.dirty.drain(..).collect();
+        let cols: HashSet<(i32, i32)> = cps.iter().map(|c| (c.0, c.2)).collect();
+        for (cx, cz) in cols {
+            let key = Key::Col(cx, cz);
+            if self.streamer.loaded.contains(&key) {
+                let mesh = mesh_column(&self.game.world, cx, cz);
+                let (min, max) = bounds(&mesh);
+                self.put_mesh(Built { key, mesh, min, max });
+            }
+        }
+    }
+
+    fn loading_progress(&self) -> f32 {
+        let (pcx, pcz) = ((self.game.player.pos[0] / 16.0).floor() as i32, (self.game.player.pos[2] / 16.0).floor() as i32);
+        let mut have = 0;
+        let mut total = 0;
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                total += 1;
+                if self.scene.contains_key(&Key::Col(pcx + dx, pcz + dz)) {
+                    have += 1;
+                }
+            }
+        }
+        have as f32 / total as f32
+    }
+
+    /// Mantiq va oqim (chizmasdan). Testlarda tez yuklash uchun alohida.
+    pub fn step(&mut self, w: i32, h: i32, dt: f32) {
+        self.game.resize(w as f32, h as f32);
+        if dt > 0.0 {
+            self.game.fps = if self.game.fps == 0.0 { 1.0 / dt } else { self.game.fps * 0.92 + 0.08 / dt };
+        }
+        self.update_streaming(dt);
+        if self.game.loading < 1.0 {
+            let p = self.loading_progress();
+            self.game.loading = if p > 0.95 || self.started.elapsed().as_secs() > 25 { 1.0 } else { p.min(0.99) };
+        }
+        let ready = self.game.loading >= 1.0;
+        self.game.update(dt, ready);
+        self.since_save += dt;
+        if self.since_save > 30.0 {
+            self.save();
+        }
+    }
+
+    /// Hozirgi holatni ekranga chizadi.
+    pub fn draw(&mut self, w: i32, h: i32) {
+        let ready = self.game.loading >= 1.0;
+        let sky_state = sky::state(self.game.time);
+        let fog = self.view_dist();
+        let eye = self.game.player.eye();
+        let view = View {
+            pos: eye,
+            yaw: self.game.player.yaw,
+            pitch: self.game.player.pitch,
+            fov: self.fov,
+            w,
+            h,
+            far: fog * 1.15,
+        };
+        let meshes: Vec<&GpuMesh> = self.scene.values().filter(|m| !m.is_empty()).collect();
+        let hl = if self.game.mode == Mode::Play && ready {
+            self.game.target.map(|t| t.pos)
+        } else {
+            None
+        };
+        self.stats = self.renderer.draw_scene(&view, &sky_state, fog, &meshes, hl);
+        let layout = Layout::new(w as f32, h as f32);
+        let state = self.game.ui_state();
+        let mut hud = Hud::new(&self.atlas);
+        ui::draw(&mut hud, &layout, &state);
+        self.renderer.draw_hud(&hud, w, h);
+    }
+
+    /// Bitta kadr: mantiq + oqim + chizish.
+    pub fn frame(&mut self, w: i32, h: i32, dt: f32) {
+        self.step(w, h, dt);
+        self.draw(w, h);
+    }
+
+    pub fn read_pixels(&self, w: i32, h: i32) -> Vec<u8> {
+        self.renderer.read_pixels(w, h)
+    }
+}

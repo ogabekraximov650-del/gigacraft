@@ -1,0 +1,236 @@
+//! Uzoq relyef: o'yinchidan uzoqlashgan sari kattalashuvchi katakli "plitalar" (LOD). Yaqinda bloklar (LOD 0),
+//! undan keyin har bir daraja ikki barobar yirik kataklar bilan, hammasi bir-biriga tutashgan halqalar shaklida.
+use crate::blocks::*;
+use crate::gen::{Gen, SEA};
+use crate::math::{lerp3, smoothstep};
+use crate::mesh::{push_quad, vtx, Vertex};
+use crate::noise::{hash2, unit as unit01};
+
+/// Daraja `level` plitasining tomoni (blokda). 0-daraja — oddiy bo'lak (16 blok).
+pub fn unit(level: u32) -> i64 {
+    16i64 << level
+}
+
+/// Plitadagi kataklar soni (bir tomonda).
+pub fn cells(level: u32) -> usize {
+    if level <= 2 {
+        16
+    } else {
+        8
+    }
+}
+
+/// `level` darajasining qoplash kvadrati (blokda): [x0,x1) x [z0,z1). Chegaralari `unit(level+1)` ga karrali,
+/// shuning uchun keyingi daraja plitalari bu kvadratga yo'q yoki butunlay kiradi (qisman kesishmaydi).
+pub fn q_region(level: u32, px: f64, pz: f64, h: i64) -> (i64, i64, i64, i64) {
+    let u = unit(level + 1);
+    let ax = (px / u as f64).floor() as i64;
+    let az = (pz / u as f64).floor() as i64;
+    ((ax - h) * u, (ax + h + 1) * u, (az - h) * u, (az + h + 1) * u)
+}
+
+/// 0-daraja (bloklar): bo'lak ustunlari oralig'i [cx0,cx1) x [cz0,cz1).
+pub fn wanted_cols(px: f64, pz: f64, h: i64) -> (i64, i64, i64, i64) {
+    let (x0, x1, z0, z1) = q_region(0, px, pz, h);
+    (x0 / 16, x1 / 16, z0 / 16, z1 / 16)
+}
+
+/// `level >= 1` plitalari (tx,tz): kvadratda, lekin ichki daraja qoplagan joydan tashqarida.
+pub fn wanted_tiles(level: u32, px: f64, pz: f64, h: i64) -> Vec<(i64, i64)> {
+    let u = unit(level);
+    let (x0, x1, z0, z1) = q_region(level, px, pz, h);
+    let (ix0, ix1, iz0, iz1) = q_region(level - 1, px, pz, h);
+    let mut v = Vec::new();
+    for tz in (z0 / u)..(z1 / u) {
+        for tx in (x0 / u)..(x1 / u) {
+            let inside = tx * u >= ix0 && (tx + 1) * u <= ix1 && tz * u >= iz0 && (tz + 1) * u <= iz1;
+            if !inside {
+                v.push((tx, tz));
+            }
+        }
+    }
+    v
+}
+
+const WATER_SHALLOW: [f32; 3] = [0.25, 0.62, 0.90];
+const WATER_DEEP: [f32; 3] = [0.07, 0.20, 0.50];
+
+/// Uzoqdan ko'rinadigan sirt rangi.
+pub fn terrain_color(g: &Gen, x: i64, z: i64, h: i32, cell: i64) -> [f32; 3] {
+    let var = 0.94 + 0.12 * unit01(hash2(5, x.div_euclid(cell), z.div_euclid(cell)));
+    if h <= SEA {
+        let d = (SEA - h) as f32;
+        if d < 5.0 {
+            let sand = color(SAND, 0);
+            return lerp3(sand, WATER_SHALLOW, d / 5.0);
+        }
+        return lerp3(WATER_SHALLOW, WATER_DEEP, smoothstep(0.0, 90.0, d));
+    }
+    let kind = g.surface(x, z, h);
+    let mut c = color(kind, 0);
+    if kind == GRASS {
+        let f = g.forest(x as f64, z as f64);
+        let t = smoothstep(0.50, 0.70, f) * 0.6;
+        c = lerp3(c, color(LEAF, 0), t);
+    }
+    [c[0] * var, c[1] * var, c[2] * var]
+}
+
+/// Plita meshi (to'rtburchaklar ro'yxati). Cho'qqi x,z — plita boshiga nisbatan, y — mutlaq.
+pub fn build_tile(g: &Gen, level: u32, tx: i64, tz: i64) -> Vec<Vertex> {
+    let n = cells(level);
+    let size = unit(level);
+    let cell = size / n as i64;
+    let (ox, oz) = (tx * size, tz * size);
+    let m = n + 3;
+    // Balandliklar to'ri (atrofida bir qator qo'shimcha: normal uchun)
+    let mut hh = vec![0f32; m * m];
+    let mut raw = vec![0f32; m * m];
+    for j in 0..m {
+        for i in 0..m {
+            let wx = ox + (i as i64 - 1) * cell;
+            let wz = oz + (j as i64 - 1) * cell;
+            let h = g.height_f(wx as f64, wz as f64) + 0.5;
+            raw[j * m + i] = h;
+            hh[j * m + i] = if h < SEA as f32 { SEA as f32 - 0.1 } else { h };
+        }
+    }
+    let at = |i: usize, j: usize| hh[j * m + i];
+    let normal = |i: usize, j: usize| -> [f32; 3] {
+        let dx = at(i + 1, j) - at(i - 1, j);
+        let dz = at(i, j + 1) - at(i, j - 1);
+        let l = (dx * dx + dz * dz + (2.0 * cell as f32).powi(2)).sqrt();
+        [-dx / l, 2.0 * cell as f32 / l, -dz / l]
+    };
+    let col_at = |i: usize, j: usize| -> [f32; 3] {
+        let wx = ox + (i as i64 - 1) * cell;
+        let wz = oz + (j as i64 - 1) * cell;
+        let h = raw[j * m + i].floor() as i32;
+        terrain_color(g, wx, wz, h, cell)
+    };
+    let skirt = cell as f32 * 3.0 + 6.0;
+    let mut out: Vec<Vec<Vertex>> = Vec::new();
+    let pos = |i: usize, j: usize| -> [f32; 3] { [(i as f32 - 1.0) * cell as f32, at(i, j), (j as f32 - 1.0) * cell as f32] };
+    for cj in 1..=n {
+        for ci in 1..=n {
+            let cs = [(ci, cj), (ci + 1, cj), (ci + 1, cj + 1), (ci, cj + 1)];
+            let mut q = [Vertex::default(); 4];
+            for (k, &(i, j)) in cs.iter().enumerate() {
+                q[k] = vtx(pos(i, j), col_at(i, j), 1.0, normal(i, j), false);
+            }
+            push_quad(&mut out, q);
+        }
+    }
+    // Etaklar: tutashgan plitalar orasidagi yoriqlarni yopadi.
+    let mut wall = |a: (usize, usize), b: (usize, usize), nrm: [f32; 3]| {
+        let (pa, pb) = (pos(a.0, a.1), pos(b.0, b.1));
+        let (ca, cb) = (col_at(a.0, a.1), col_at(b.0, b.1));
+        let dk = |c: [f32; 3]| [c[0] * 0.8, c[1] * 0.8, c[2] * 0.8];
+        let q = [
+            vtx(pa, ca, 1.0, nrm, false),
+            vtx(pb, cb, 1.0, nrm, false),
+            vtx([pb[0], pb[1] - skirt, pb[2]], dk(cb), 1.0, nrm, false),
+            vtx([pa[0], pa[1] - skirt, pa[2]], dk(ca), 1.0, nrm, false),
+        ];
+        push_quad(&mut out, q);
+    };
+    for k in 1..=n {
+        wall((k, 1), (k + 1, 1), [0.0, 0.0, -1.0]);
+        wall((k, n + 1), (k + 1, n + 1), [0.0, 0.0, 1.0]);
+        wall((1, k), (1, k + 1), [-1.0, 0.0, 0.0]);
+        wall((n + 1, k), (n + 1, k + 1), [1.0, 0.0, 0.0]);
+    }
+    out.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Har bir nuqta aynan bitta daraja bilan qoplanadi (teshik ham, ustma-ust tushish ham yo'q).
+    #[test]
+    fn qoplash_aniq_bir_marta() {
+        let h = 5;
+        let top = 5u32;
+        for &(px, pz) in &[(0.0, 0.0), (17.3, -9.9), (-1000.5, 2345.0), (31.9, 32.1), (123456.0, -98765.4)] {
+            let (x0, x1, z0, z1) = q_region(top, px, pz, h);
+            let step = 97i64;
+            let (c0, c1, d0, d1) = wanted_cols(px, pz, h);
+            let sets: Vec<std::collections::HashSet<(i64, i64)>> = (1..=top)
+                .map(|lv| wanted_tiles(lv, px, pz, h).into_iter().collect())
+                .collect();
+            let mut x = x0 + 3;
+            while x < x1 {
+                let mut z = z0 + 3;
+                while z < z1 {
+                    let mut hits = 0;
+                    if x.div_euclid(16) >= c0 && x.div_euclid(16) < c1 && z.div_euclid(16) >= d0 && z.div_euclid(16) < d1 {
+                        hits += 1;
+                    }
+                    for lv in 1..=top {
+                        let u = unit(lv);
+                        let t = (x.div_euclid(u), z.div_euclid(u));
+                        if sets[(lv - 1) as usize].contains(&t) {
+                            hits += 1;
+                        }
+                    }
+                    assert_eq!(hits, 1, "({px},{pz}) nuqta ({x},{z}): {hits} marta");
+                    z += step;
+                }
+                x += step;
+            }
+        }
+    }
+
+    #[test]
+    fn plita_cheklangan_hajmda() {
+        let g = Gen::new(2);
+        for lv in [1u32, 2, 3, 6] {
+            let v = build_tile(&g, lv, 3, -2);
+            let n = cells(lv);
+            assert_eq!(v.len(), (n * n + 4 * n) * 4);
+            assert!(v.len() <= crate::mesh::MAX_VERTS);
+            let size = unit(lv) as f32;
+            for p in &v {
+                assert!(p.p[0] >= -0.01 && p.p[0] <= size + 0.01);
+                assert!(p.p[2] >= -0.01 && p.p[2] <= size + 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn qoshni_plitalar_chegarada_mos() {
+        // Bir xil darajadagi qo'shni plitalarning umumiy chetidagi balandliklar bir xil.
+        let g = Gen::new(8);
+        let a = build_tile(&g, 2, 0, 0);
+        let b = build_tile(&g, 2, 1, 0);
+        let size = unit(2) as f32;
+        let edge_a: Vec<f32> = a.iter().filter(|v| (v.p[0] - size).abs() < 1e-3 && v.n[1] > 0).map(|v| v.p[1]).collect();
+        let edge_b: Vec<f32> = b.iter().filter(|v| v.p[0].abs() < 1e-3 && v.n[1] > 0).map(|v| v.p[1]).collect();
+        assert!(!edge_a.is_empty() && !edge_b.is_empty());
+        let (mut ma, mut mb) = (edge_a.clone(), edge_b.clone());
+        ma.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        mb.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        ma.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
+        mb.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
+        assert_eq!(ma.len(), mb.len());
+        for (x, y) in ma.iter().zip(mb.iter()) {
+            assert!((x - y).abs() < 1e-3, "{x} != {y}");
+        }
+    }
+
+    #[test]
+    fn okean_tekis_va_kok() {
+        let g = Gen::new(11);
+        for i in 0..6000i64 {
+            let (x, z) = (i * 331, i * 173);
+            let h = g.height(x, z);
+            if h < SEA - 70 {
+                let c = terrain_color(&g, x, z, h, 4);
+                assert!(c[2] > c[0], "okean ko'k bo'lishi kerak: {:?}", c);
+                return;
+            }
+        }
+        // chuqur okean topilmasa ham yaroqli
+    }
+}
