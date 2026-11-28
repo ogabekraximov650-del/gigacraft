@@ -162,7 +162,7 @@ impl World {
     /// Tahrirlangan bo'laklarni baytlarga aylantiradi.
     pub fn save_edits(&self) -> Vec<u8> {
         let dirty: Vec<CP> = self.dirty.lock().unwrap().iter().copied().collect();
-        let mut out = b"GCW2".to_vec();
+        let mut out = b"GCW3".to_vec();
         out.extend_from_slice(&(dirty.len() as u32).to_le_bytes());
         let map = self.chunks.read().unwrap();
         for cp in dirty {
@@ -181,7 +181,7 @@ impl World {
 
     /// `save_edits` natijasini qaytadan yuklaydi. Noto'g'ri bo'lsa `false`.
     pub fn load_edits(&self, d: &[u8]) -> bool {
-        if d.len() < 8 || &d[0..4] != b"GCW2" {
+        if d.len() < 8 || &d[0..4] != b"GCW3" {
             return false;
         }
         let rd = |o: usize| -> Option<u32> { Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?)) };

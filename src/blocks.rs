@@ -13,7 +13,8 @@ pub const WATER: u8 = 9;
 pub const WHITE: u8 = 10;
 pub const PINK: u8 = 11;
 pub const PLANK: u8 = 12;
-pub const COUNT: u8 = 13;
+pub const DRYGRASS: u8 = 13;
+pub const COUNT: u8 = 14;
 
 /// Qo'yish mumkin bo'lgan bloklar (havo va suvdan tashqari), tanlash oynasida shu tartibda.
 pub const PLACEABLE: [u8; 11] = [GRASS, DIRT, STONE, SAND, SNOW, LOG, LEAF, PLANK, WHITE, PINK, CRYSTAL];
@@ -42,6 +43,7 @@ pub fn name(b: u8) -> &'static str {
         WHITE => "OQ BLOK",
         PINK => "PUSHTI",
         PLANK => "TAXTA",
+        DRYGRASS => "QURUQ O'T",
         _ => "HAVO",
     }
 }
@@ -71,6 +73,11 @@ pub fn color(b: u8, face: u8) -> [f32; 3] {
         WHITE => [0.94, 0.93, 0.98],
         PINK => [0.96, 0.30, 0.60],
         PLANK => [0.85, 0.62, 0.45],
+        DRYGRASS => match face {
+            0 => [0.80, 0.78, 0.45],
+            1 => [0.52, 0.43, 0.47],
+            _ => [0.50, 0.40, 0.46],
+        },
         _ => [1.0, 0.0, 1.0],
     }
 }

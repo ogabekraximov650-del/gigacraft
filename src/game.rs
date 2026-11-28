@@ -60,23 +60,19 @@ pub struct Saved {
     pub sens: f32,
 }
 
-/// Quruqlikdagi o't qoplagan joyni qidiradi (sayyora bo'ylab spiral).
+/// Boshlanish joyi: Toshkent (41.3° sh.k., 69.28° sh.u.) yoki eng yaqin quruqlik.
 pub fn find_spawn(world: &World) -> D3 {
     let g = &world.gen;
-    let n = 4000;
-    for i in 0..n {
-        let y = (1.0 - 2.0 * (i as f64 + 0.5) / n as f64) * 0.7;
-        let rr = (1.0 - y * y).sqrt();
-        let phi = i as f64 * 2.399963229728653;
-        let d = [phi.cos() * rr, y, phi.sin() * rr];
+    for k in 0..200 {
+        let (dla, dlo) = if k == 0 { (0.0, 0.0) } else { ((k as f64 * 0.37).sin() * k as f64 * 0.05, (k as f64 * 0.37).cos() * k as f64 * 0.05) };
+        let d = crate::earth::latlon_dir(41.3 + dla, 69.28 + dlo);
         let (f, a, b) = dir_to_face(d);
         let (u, v) = (a as i64, b as i64);
         if u < 300 || v < 300 || u > N - 300 || v > N - 300 {
             continue;
         }
         let (s, kind) = g.surf_at(f, u, v);
-        let h = s - SEA_R;
-        if h > 4 && h < 200 && kind == GRASS {
+        if s > SEA_R + 2 && kind != SNOW {
             let mut p = d_mul(dir(f, u as f64 + 0.5, v as f64 + 0.5), s as f64 + 1.0 + 0.01);
             let pl = Player::new(p);
             let mut tries = 0;
@@ -384,7 +380,7 @@ impl Game {
 
 /// Saqlash fayli: sarlavha + o'yinchi holati + tahrirlar.
 pub fn encode_save(s: &Saved, edits: &[u8]) -> Vec<u8> {
-    let mut o = b"GCS2".to_vec();
+    let mut o = b"GCS3".to_vec();
     for v in s.pos.iter().chain(s.heading.iter()) {
         o.extend_from_slice(&v.to_le_bytes());
     }
@@ -401,7 +397,7 @@ pub fn encode_save(s: &Saved, edits: &[u8]) -> Vec<u8> {
 }
 
 pub fn decode_save(d: &[u8]) -> Option<(Saved, &[u8])> {
-    if d.len() < 4 + 48 + 4 + 1 + 9 + 1 + 4 + 1 + 4 + 4 || &d[0..4] != b"GCS2" {
+    if d.len() < 4 + 48 + 4 + 1 + 9 + 1 + 4 + 1 + 4 + 4 || &d[0..4] != b"GCS3" {
         return None;
     }
     let f64_at = |o: usize| f64::from_le_bytes(d[o..o + 8].try_into().unwrap());
@@ -615,6 +611,6 @@ mod tests {
         let g = Game::new(w.clone(), None);
         assert!(!g.player.collides(&w, g.player.pos), "devor ichida tug'ildi");
         let alt = g.player.altitude();
-        assert!(alt > 1.0 && alt < 400.0, "balandlik {alt}");
+        assert!(alt > 500.0 && alt < 12000.0, "Toshkent balandligi {alt} blok");
     }
 }

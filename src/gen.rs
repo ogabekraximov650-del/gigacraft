@@ -1,6 +1,7 @@
 //! Sayyora generatsiyasi: relyef, biomlar, daraxtlar va kristallar. Hammasi yo'nalish (birlik vektor) bo'yicha
 //! 3D shovqin va xeshga asoslangan: ixtiyoriy joyni mustaqil va bir xil natija bilan qayta hosil qilish mumkin.
 use crate::blocks::*;
+use crate::earth;
 use crate::math::{smoothstep, D3};
 use crate::noise::*;
 use crate::planet::*;
@@ -63,48 +64,64 @@ impl Gen {
         fbm3(self.seed.wrapping_add(salt), d[0] * R / wl, d[1] * R / wl, d[2] * R / wl, oct)
     }
 
-    /// Dengiz sathidan balandlik (blokda), yo'nalish bo'yicha uzluksiz.
-    pub fn height_dir(&self, d: D3) -> f32 {
-        let cont = 0.6 * self.fb(d, 0, 16_000_000.0, 4) + 0.4 * self.fb(d, 1, 1_500_000.0, 4);
-        let hills = self.fb(d, 101, 1400.0, 4);
-        let detail = self.fb(d, 202, 90.0, 3);
-        let rid = 1.0 - (2.0 * self.fb(d, 303, 3500.0, 4) - 1.0).abs();
-        let m = smoothstep(0.55, 0.76, cont) * rid * rid;
-        (cont - 0.47) * 520.0 + (hills - 0.5) * 120.0 + (detail - 0.5) * 16.0 + m * 1100.0
-    }
-
     fn polar(&self, d: D3) -> f32 {
         smoothstep(0.82, 0.98, d[1].abs() as f32)
     }
 
-    pub fn snowline(&self, d: D3) -> f32 {
-        let t = self.fb(d, 404, 2_000_000.0, 3);
-        700.0 + (t - 0.5) * 500.0 - 1400.0 * self.polar(d)
-    }
-
-    pub fn rockline(&self, d: D3) -> f32 {
-        let n = vnoise3(self.seed.wrapping_add(606), d[0] * R / 60.0, d[1] * R / 60.0, d[2] * R / 60.0);
-        420.0 + (n - 0.5) * 160.0
-    }
-
-    /// O'rmon zichligi [0,1].
-    pub fn forest(&self, d: D3) -> f32 {
-        self.fb(d, 505, 700.0, 3) * (1.0 - smoothstep(0.7, 0.92, d[1].abs() as f32))
-    }
-
-    /// Sirt bloki turi (h — dengiz sathidan butun balandlik).
-    pub fn surface_kind(&self, d: D3, h: i64) -> u8 {
-        if h <= 2 {
-            return SAND;
-        }
-        let hf = h as f32;
-        if hf > self.snowline(d) {
+    /// Haqiqiy Yer xaritasi bo'yicha: (dengiz sathidan balandlik blokda, sirt bloki, tur).
+    pub fn terrain(&self, d: D3) -> (i64, u8, u8) {
+        let (el, bio) = earth::get().sample(d);
+        let hills = self.fb(d, 101, 1400.0, 4);
+        let detail = self.fb(d, 202, 90.0, 3);
+        let h: f32 = if el <= 0.0 {
+            // Okean: sayoz shelf (75 m gacha), chuqur joylar tekis tub
+            let depth = (-el * 4.0).min(300.0);
+            -depth + (hills - 0.5) * 40.0 * (1.0 - depth / 300.0) + (detail - 0.5) * 4.0
+        } else {
+            let base = el * 4.0;
+            let rough = 0.25 + (el / 1200.0).min(1.5);
+            let rid = 1.0 - (2.0 * self.fb(d, 303, 3500.0, 4) - 1.0).abs();
+            let mount = smoothstep(400.0, 2500.0, el) * rid * rid * base * 0.3;
+            base + (hills - 0.5) * 120.0 * rough + (detail - 0.5) * 16.0 * (0.5 + 0.5 * rough) + mount
+        };
+        let hi = h.floor() as i64;
+        let polar = self.polar(d);
+        let elev_m = hi as f32 / 4.0;
+        let rock_n = vnoise3(self.seed.wrapping_add(606), d[0] * R / 60.0, d[1] * R / 60.0, d[2] * R / 60.0);
+        let kind = if hi < 0 {
+            SAND
+        } else if bio == earth::ICE || elev_m > 4600.0 - 2200.0 * polar {
             SNOW
-        } else if hf > self.rockline(d) {
+        } else if elev_m > 2800.0 + (rock_n - 0.5) * 500.0 {
             STONE
+        } else if hi <= 2 || bio == earth::DESERT {
+            SAND
+        } else if bio == earth::SAVANNA {
+            DRYGRASS
         } else {
             GRASS
+        };
+        (hi, kind, bio)
+    }
+
+    /// Dengiz sathidan balandlik (blokda), yo'nalish bo'yicha uzluksiz.
+    pub fn height_dir(&self, d: D3) -> f32 {
+        self.terrain(d).0 as f32
+    }
+
+    /// Daraxt zichligi [0, 0.6]: tur va mahalliy shovqin bo'yicha.
+    pub fn tree_density(&self, d: D3, kind: u8, bio: u8) -> f32 {
+        if kind != GRASS && kind != DRYGRASS {
+            return 0.0;
         }
+        let base = match bio {
+            earth::FOREST => 0.55,
+            earth::GRASS => 0.14,
+            earth::SAVANNA => 0.05,
+            earth::TUNDRA => 0.05,
+            _ => 0.0,
+        };
+        (base * (0.35 + 1.3 * self.fb(d, 505, 700.0, 3))).clamp(0.0, 0.6)
     }
 
     /// Yuz va ustun (cu, cv) uchun sirt ma'lumoti.
@@ -114,9 +131,9 @@ impl Gen {
         for lv in 0..16i64 {
             for lu in 0..16i64 {
                 let d = dir(f, (cu as i64 * 16 + lu) as f64 + 0.5, (cv as i64 * 16 + lv) as f64 + 0.5);
-                let h = self.height_dir(d).floor() as i64;
+                let (h, k, _) = self.terrain(d);
                 s[(lu + lv * 16) as usize] = SEA_R + h;
-                kind[(lu + lv * 16) as usize] = self.surface_kind(d, h);
+                kind[(lu + lv * 16) as usize] = k;
             }
         }
         ColInfo { s, kind }
@@ -124,9 +141,8 @@ impl Gen {
 
     /// Bitta (yuz, u, v) blok ustuning sirt qatlami va turi.
     pub fn surf_at(&self, f: u8, u: i64, v: i64) -> (i64, u8) {
-        let d = dir(f, u as f64 + 0.5, v as f64 + 0.5);
-        let h = self.height_dir(d).floor() as i64;
-        (SEA_R + h, self.surface_kind(d, h))
+        let (h, k, _) = self.terrain(dir(f, u as f64 + 0.5, v as f64 + 0.5));
+        (SEA_R + h, k)
     }
 
     pub fn tree_in_cell(&self, f: u8, cx: i64, cz: i64) -> Option<Tree> {
@@ -138,14 +154,11 @@ impl Gen {
             return None;
         }
         let d = dir(f, x as f64 + 0.5, z as f64 + 0.5);
-        let dens = ((self.forest(d) - 0.38) * 1.6).clamp(0.0, 0.55);
-        if unit(hash2(salt.wrapping_add(1), cx, cz)) >= dens {
+        let (h, kind, bio) = self.terrain(d);
+        if unit(hash2(salt.wrapping_add(1), cx, cz)) >= self.tree_density(d, kind, bio) {
             return None;
         }
-        let (base, kind) = self.surf_at(f, x, z);
-        if kind != GRASS {
-            return None;
-        }
+        let base = SEA_R + h;
         Some(Tree {
             f,
             x,
@@ -201,13 +214,13 @@ impl Gen {
                 let s = col.s[lu + lv * 16];
                 let surf = col.kind[lu + lv * 16];
                 let sub = match surf {
-                    GRASS => DIRT,
+                    GRASS | DRYGRASS => DIRT,
                     SAND => SAND,
                     SNOW => SNOW,
                     _ => STONE,
                 };
                 let depth = match surf {
-                    GRASS | SAND => 5,
+                    GRASS | DRYGRASS | SAND => 5,
                     SNOW => 2,
                     _ => 0,
                 };
@@ -341,7 +354,7 @@ mod tests {
             lo = lo.min(h);
             hi = hi.max(h);
         }
-        assert!(lo > -700.0 && hi < 2000.0, "{lo}..{hi}");
+        assert!(lo >= -301.0 && hi < 40_000.0, "{lo}..{hi}");
         assert!(hi - lo > 100.0, "tekis sayyora: {lo}..{hi}");
     }
 
@@ -354,7 +367,7 @@ mod tests {
         assert_ne!(n.f, c.f);
         let h0 = g.height_dir(dir(c.f, c.u as f64 + 0.5, c.v as f64 + 0.5));
         let h1 = g.height_dir(dir(n.f, n.u as f64 + 0.5, n.v as f64 + 0.5));
-        assert!((h0 - h1).abs() < 3.0, "{h0} {h1}");
+        assert!((h0 - h1).abs() < 12.0, "{h0} {h1}");
     }
 
     #[test]
@@ -398,52 +411,86 @@ mod tests {
         panic!("dengiz topilmadi");
     }
 
+    fn cell_near(lat: f64, lon: f64, size: i64) -> (u8, i64, i64) {
+        let (f, a, b) = dir_to_face(earth::latlon_dir(lat, lon));
+        (f, a as i64 / size, b as i64 / size)
+    }
+
     #[test]
     fn daraxt_va_kristall_uchraydi() {
         let g = Gen::new(5);
-        let (mut trees, mut crys) = (0, 0);
-        'o: for f in 0..6u8 {
-            for cz in 3000..3100i64 {
-                for cx in 3000..3100i64 {
-                    if g.tree_in_cell(f, cx, cz).is_some() {
-                        trees += 1;
-                    }
-                    crys += g.spires_in_cell(f, cx / 6, cz / 6).len();
+        let (f, c0, d0) = cell_near(-3.0, 300.0, TREE_CELL); // Amazonka
+        let mut trees = 0;
+        for cz in d0 - 60..d0 + 60 {
+            for cx in c0 - 60..c0 + 60 {
+                if g.tree_in_cell(f, cx, cz).is_some() {
+                    trees += 1;
                 }
             }
-            if trees > 50 && crys > 3 {
-                break 'o;
+        }
+        assert!(trees > 100, "Amazonkada daraxt kam: {trees}");
+        // cho'lda (Sahara) daraxt yo'q
+        let (f2, c2, d2) = cell_near(23.0, 10.0, TREE_CELL);
+        let mut dt = 0;
+        for cz in d2 - 40..d2 + 40 {
+            for cx in c2 - 40..c2 + 40 {
+                if g.tree_in_cell(f2, cx, cz).is_some() {
+                    dt += 1;
+                }
             }
         }
-        assert!(trees > 50, "daraxt kam: {trees}");
+        assert_eq!(dt, 0, "Saharada daraxt bo'lmasligi kerak");
+        let (f3, c3, d3) = cell_near(41.3, 69.28, CRYS_CELL);
+        let mut crys = 0;
+        for cz in d3 - 60..d3 + 60 {
+            for cx in c3 - 60..c3 + 60 {
+                crys += g.spires_in_cell(f3, cx, cz).len();
+            }
+        }
         assert!(crys > 3, "kristall kam: {crys}");
     }
 
     #[test]
     fn daraxt_tanasi_bolakda_bor() {
         let g = Gen::new(5);
-        for f in 0..6u8 {
-            for cz in 3000..3400i64 {
-                for cx in 3000..3400i64 {
-                    if let Some(t) = g.tree_in_cell(f, cx, cz) {
-                        let (cu, cv) = ((t.x / 16) as i32, (t.z / 16) as i32);
-                        let cr = (t.base + 3).div_euclid(16) as i32;
-                        let mut found = false;
-                        for dv in -1..=1 {
-                            for du in -1..=1 {
-                                let col = g.column(f, cu + du, cv + dv);
-                                let b = g.fill_chunk(CP { f, u: cu + du, v: cv + dv, r: cr }, &col);
-                                if b.iter().any(|&x| x == LOG) {
-                                    found = true;
-                                }
+        let (f, c0, d0) = cell_near(-3.0, 300.0, TREE_CELL);
+        for cz in d0 - 80..d0 + 80 {
+            for cx in c0 - 80..c0 + 80 {
+                if let Some(t) = g.tree_in_cell(f, cx, cz) {
+                    let (cu, cv) = ((t.x / 16) as i32, (t.z / 16) as i32);
+                    let cr = (t.base + 3).div_euclid(16) as i32;
+                    let mut found = false;
+                    for dv in -1..=1 {
+                        for du in -1..=1 {
+                            let col = g.column(f, cu + du, cv + dv);
+                            let b = g.fill_chunk(CP { f, u: cu + du, v: cv + dv, r: cr }, &col);
+                            if b.iter().any(|&x| x == LOG) {
+                                found = true;
                             }
                         }
-                        assert!(found, "tana topilmadi {:?}", t);
-                        return;
                     }
+                    assert!(found, "tana topilmadi {:?}", t);
+                    return;
                 }
             }
         }
         panic!("daraxt yo'q");
+    }
+
+    #[test]
+    fn haqiqiy_xarita_relyefga_tasir_qiladi() {
+        let g = Gen::new(1);
+        // Okean tubi tekis (-300), Tinch okeanida
+        let (h, k, b) = g.terrain(earth::latlon_dir(0.0, 180.0));
+        assert!(h <= -250 && k == SAND && b == earth::WATER, "{h} {k} {b}");
+        // Himolay baland
+        let (h2, _, _) = g.terrain(earth::latlon_dir(28.0, 87.0));
+        assert!(h2 > 8000, "Himolay balandligi {h2}");
+        // Toshkent: quruq o't (dasht), dengiz sathidan 1000 blokdan baland
+        let (h3, k3, _) = g.terrain(earth::latlon_dir(41.3, 69.28));
+        assert!(h3 > 1000 && (k3 == DRYGRASS || k3 == SAND), "Toshkent {h3} {k3}");
+        // Grenlandiya muzligi — qor
+        let (_, k4, _) = g.terrain(earth::latlon_dir(72.0, 320.0));
+        assert_eq!(k4, SNOW);
     }
 }

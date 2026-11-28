@@ -5,6 +5,7 @@
 //! `android` — NativeActivity qobig'i.
 pub mod app;
 pub mod blocks;
+pub mod earth;
 pub mod egl;
 pub mod font;
 pub mod game;

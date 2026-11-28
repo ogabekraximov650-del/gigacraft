@@ -37,7 +37,7 @@ pub fn leaves(cam: D3, k1: f64, k2: f64) -> Vec<(Leaf, f64)> {
     let cam_r = d_len(cam);
     let cam_dir = d_mul(cam, 1.0 / cam_r);
     let sea = SEA_R as f64;
-    let horizon = if cam_r > sea { (sea / cam_r).acos() } else { 0.0 } + 14000.0 / sea;
+    let horizon = if cam_r > sea { (sea / cam_r).acos() } else { 0.0 } + 40000.0 / sea;
     let mut out = Vec::new();
     let mut stack: Vec<Leaf> = (0..6u8).map(|f| Leaf { f, l: LMAX, tu: 0, tv: 0 }).collect();
     while let Some(n) = stack.pop() {
@@ -64,20 +64,20 @@ pub fn leaves(cam: D3, k1: f64, k2: f64) -> Vec<(Leaf, f64)> {
 const WATER_SHALLOW: [f32; 3] = [0.25, 0.62, 0.90];
 const WATER_DEEP: [f32; 3] = [0.07, 0.20, 0.50];
 
-/// Uzoqdan ko'rinadigan sirt rangi (h — dengiz sathidan butun balandlik).
-pub fn terrain_color(g: &Gen, d: D3, h: i64, a: i64, b: i64, cell: i64) -> [f32; 3] {
-    let var = 0.94 + 0.12 * unit01(hash2(5, a.div_euclid(cell), b.div_euclid(cell)));
+/// Uzoqdan ko'rinadigan sirt rangi (h — dengiz sathidan butun balandlik, kind — sirt bloki, bio — iqlim turi).
+#[allow(clippy::too_many_arguments)]
+pub fn terrain_color(g: &Gen, d: D3, h: i64, kind: u8, bio: u8, a: i64, b: i64, cell: i64) -> [f32; 3] {
+    let var = 0.97 + 0.06 * unit01(hash2(5, a.div_euclid(cell), b.div_euclid(cell)));
     if h < 0 {
         let depth = (-h) as f32;
         if depth < 5.0 {
             return lerp3(color(SAND, 0), WATER_SHALLOW, depth / 5.0);
         }
-        return lerp3(WATER_SHALLOW, WATER_DEEP, smoothstep(0.0, 90.0, depth));
+        return lerp3(WATER_SHALLOW, WATER_DEEP, smoothstep(0.0, 300.0, depth));
     }
-    let kind = g.surface_kind(d, h);
     let mut c = color(kind, 0);
-    if kind == GRASS {
-        let t = smoothstep(0.50, 0.70, g.forest(d)) * 0.6;
+    if kind == GRASS || kind == DRYGRASS {
+        let t = (g.tree_density(d, kind, bio) / 0.55).min(1.0) * 0.6;
         c = lerp3(c, color(LEAF, 0), t);
     }
     [c[0] * var, c[1] * var, c[2] * var]
@@ -162,12 +162,16 @@ pub fn build_tile(g: &Gen, lf: Leaf) -> Vec<Vertex> {
     // Har bir katak — bitta "ustun" (yaqindagi bloklar kabi pog'onali). Atrofida bir qator qo'shimcha katak.
     let mut top = vec![0f64; m * m];
     let mut hint = vec![0i64; m * m];
+    let mut kinds = vec![0u8; m * m];
+    let mut bios = vec![0u8; m * m];
     for j in 0..m {
         for i in 0..m {
             let a = (iu0 + (i as i64 - 1) * cell) as f64 + cell as f64 * 0.5;
             let b = (iv0 + (j as i64 - 1) * cell) as f64 + cell as f64 * 0.5;
-            let h = g.height_dir(dir(lf.f, a, b)).floor() as i64;
+            let (h, kd, bo) = g.terrain(dir(lf.f, a, b));
             hint[j * m + i] = h;
+            kinds[j * m + i] = kd;
+            bios[j * m + i] = bo;
             // Yaqindagi bloklar bilan bir xil: quruqlik tepasi h+1, suv yuzasi +0.9
             top[j * m + i] = SEA_R as f64 + if h < 0 { 0.9 } else { h as f64 + 1.0 };
         }
@@ -183,12 +187,13 @@ pub fn build_tile(g: &Gen, lf: Leaf) -> Vec<Vertex> {
             let (a1, b1) = (a0 + cell, b0 + cell);
             let (ca, cb) = (a0 as f64 + cell as f64 * 0.5, b0 as f64 + cell as f64 * 0.5);
             let dc = dir(lf.f, ca, cb);
-            let tcol = terrain_color(g, dc, h, a0, b0, cell);
+            let (kd, bo) = (kinds[idx], bios[idx]);
+            let tcol = terrain_color(g, dc, h, kd, bo, a0, b0, cell);
             let scol = if h < 0 {
                 tcol
             } else {
-                let c = match g.surface_kind(dc, h) {
-                    GRASS => color(GRASS, 1),
+                let c = match kd {
+                    GRASS | DRYGRASS => color(GRASS, 1),
                     SAND => color(SAND, 0),
                     SNOW => color(SNOW, 0),
                     _ => color(STONE, 0),
@@ -220,7 +225,7 @@ pub fn build_tile(g: &Gen, lf: Leaf) -> Vec<Vertex> {
             }
         }
     }
-    if lf.l <= 4 {
+    if lf.l <= 6 {
         add_features(g, lf, anchor, &mut out);
     }
     out.into_iter().flatten().collect()
@@ -332,9 +337,9 @@ mod tests {
             let f = (i % 6) as u8;
             let (u, v) = (3000 + i * 9_000_001 % (N - 6000), 3000 + i * 6_000_007 % (N - 6000));
             let d = dir(f, u as f64 + 0.5, v as f64 + 0.5);
-            let h = g.height_dir(d).floor() as i64;
+            let (h, kd, bo) = g.terrain(d);
             if h < -80 {
-                let c = terrain_color(&g, d, h, u, v, 4);
+                let c = terrain_color(&g, d, h, kd, bo, u, v, 4);
                 assert!(c[2] > c[0], "okean ko'k bo'lishi kerak: {:?}", c);
                 return;
             }
