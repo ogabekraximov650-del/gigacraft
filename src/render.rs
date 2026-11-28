@@ -55,13 +55,13 @@ void main(){
   vec3 col = mix(u_hor, u_top, pow(clamp(h, 0.0, 1.0), 0.55));
   if (h < 0.0) col = mix(u_hor, u_hor * 0.6, clamp(-h * 4.0, 0.0, 1.0));
   col = col * u_atm;
+  float sa = max(u_night, 1.0 - u_atm * 0.85);
   float sd = max(dot(d, u_sun), 0.0);
   vec3 glow = mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.9, 0.7), clamp(u_sunel * 2.0, 0.0, 1.0));
   col += glow * (pow(sd, 6.0) * 0.25 + pow(sd, 64.0) * 0.35);
   col += vec3(1.0, 0.97, 0.88) * smoothstep(0.9985, 0.9990, sd) * 2.0;
   float md = max(dot(d, -u_sun), 0.0);
   col += vec3(0.85, 0.9, 1.0) * smoothstep(0.9985, 0.9990, md) * sa * 1.2;
-  float sa = max(u_night, 1.0 - u_atm * 0.85);
   if (sa > 0.01 && (h > -0.1 || u_atm < 0.9)) {
     vec3 q = d * 90.0; vec3 id = floor(q); float r = hash(id);
     float star = step(0.985, r);
