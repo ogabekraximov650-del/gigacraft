@@ -48,6 +48,7 @@ extern "C" {
     pub fn glGetError() -> u32;
     pub fn glReadPixels(x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, data: *mut c_void);
     pub fn glFinish();
+    pub fn glPolygonOffset(factor: f32, units: f32);
     pub fn glGenFramebuffers(n: i32, out: *mut u32);
     pub fn glBindFramebuffer(t: u32, fb: u32);
     pub fn glFramebufferTexture2D(t: u32, attach: u32, textarget: u32, tex: u32, level: i32);
@@ -90,6 +91,7 @@ pub const ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
 pub const COLOR_BUFFER_BIT: u32 = 0x4000;
 pub const DEPTH_BUFFER_BIT: u32 = 0x100;
 pub const LEQUAL: u32 = 0x0203;
+pub const POLYGON_OFFSET_FILL: u32 = 0x8037;
 pub const FRAMEBUFFER: u32 = 0x8D40;
 pub const RENDERBUFFER: u32 = 0x8D41;
 pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;

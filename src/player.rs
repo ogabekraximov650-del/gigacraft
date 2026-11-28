@@ -50,6 +50,8 @@ pub struct Player {
     pub bob_phase: f64,
     pub bob_amp: f64,
     pub land_dip: f64,
+    /// Yer (yoki suv) yuzasidan balandlik (blok): uchish tezligi va to'qnashuvsiz rejim shunga bog'liq.
+    pub agl: f64,
 }
 
 /// Joyi `pos` bo'lgan o'yinchi uchun tegma asos: (o'ng, tepa, oldinga).
@@ -65,7 +67,7 @@ impl Player {
         let up = d_norm(pos);
         let r = if up[1].abs() > 0.95 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
         let heading = d_norm(d_sub(r, d_mul(up, d_dot(r, up))));
-        Player { pos, vel: [0.0; 3], heading, pitch: 0.0, on_ground: false, flying: false, fly_level: 0, in_water: false, running: false, bob_phase: 0.0, bob_amp: 0.0, land_dip: 0.0 }
+        Player { pos, vel: [0.0; 3], heading, pitch: 0.0, on_ground: false, flying: false, fly_level: 0, in_water: false, running: false, bob_phase: 0.0, bob_amp: 0.0, land_dip: 0.0, agl: 0.0 }
     }
 
     pub fn up(&self) -> D3 {
@@ -114,14 +116,20 @@ impl Player {
         self.pitch = (self.pitch - dy * sens).clamp(-1.55, 1.55);
     }
 
-    /// Devorlardan o'tadimi: tez uchishda yoki baland (200 blokdan) joyda.
+    /// Bloklar bilan to'qnashuvsiz uchish (tez yoki yerdan baland): relyefdan pastga tushmaydi.
     pub fn ghost(&self) -> bool {
-        self.flying && (self.fly_level > 0 || altitude(self.pos) > 200.0)
+        self.flying && (self.fly_level > 0 || self.agl > 200.0)
     }
 
-    /// Uchish tezligi koeffitsienti: balandlikka mutanosib (yerga nisbatan sezilarli tezlik bir xil bo'lsin).
+    /// Uchish tezligi koeffitsienti: yerdan balandlikka mutanosib (ekranda sezilarli tezlik bir xil bo'lsin).
     pub fn fly_scale(&self) -> f64 {
-        (altitude(self.pos) / 40.0).max(1.0)
+        (self.agl / 40.0).max(1.0)
+    }
+
+    /// Joy ostidagi relyef sathi (radius): quruqlik, ko'l yoki daryo suvi yuzasi.
+    fn ground_radius(w: &World, p: D3) -> f64 {
+        let t = w.gen.terrain(d_norm(p));
+        SEA_R as f64 + t.h.max(t.wl) as f64
     }
 
     pub fn altitude(&self) -> f64 {
@@ -208,6 +216,7 @@ impl Player {
         self.heading = basis.2;
         let (right, up, fwd) = basis;
         let (sx, sy) = (inp.mv[0] as f64, inp.mv[1] as f64);
+        self.agl = d_len(self.pos) - Self::ground_radius(w, self.pos);
         let head = d_add(self.pos, up);
         self.in_water = w.block(&cell_at(head)) == WATER;
 
@@ -225,6 +234,11 @@ impl Player {
                 let r_target = d_len(self.pos) + d_dot(v, up) * dt;
                 let moved = d_add(self.pos, d_mul(v, dt));
                 self.pos = d_mul(d_norm(moved), r_target);
+                // Yerga kirib bo'lmaydi: relyef ustida qoladi (tog'larni bosib o'tadi)
+                let floor = Self::ground_radius(w, self.pos) + 0.5;
+                if d_len(self.pos) < floor {
+                    self.pos = d_mul(d_norm(self.pos), floor);
+                }
             } else {
                 self.move_axis(w, right, basis, d_dot(v, right) * dt, false);
                 self.move_axis(w, fwd, basis, d_dot(v, fwd) * dt, false);
@@ -473,7 +487,7 @@ mod tests {
     fn sayyorani_aylanib_chiqish_yo_nalishni_saqlaydi() {
         // Ghost rejimida uzoq masofa bosib o'tilgach tepa vektor markazdan chiqadi va asos ortogonal qoladi
         let w = World::new(1);
-        let mut p = Player::new(d_mul(dir(0, 3.0e7, 3.0e7), SEA_R as f64 + 500.0));
+        let mut p = Player::new(d_mul(dir(0, 3.0e7, 3.0e7), SEA_R as f64 + 60_000.0));
         p.flying = true;
         p.fly_level = 7;
         let start = p.pos;
@@ -481,8 +495,24 @@ mod tests {
             p.update(&w, &Input { mv: [0.0, 0.91], ..Default::default() }, 0.016);
         }
         assert!(d_len(d_sub(p.pos, start)) > 1.0e6, "uzoqqa bormadi");
-        assert!((p.altitude() - 500.0).abs() < 2000.0, "balandlik yo'qoldi: {}", p.altitude());
+        assert!((p.altitude() - 60_000.0).abs() < 3000.0, "balandlik yo'qoldi: {}", p.altitude());
         let (r, u, f) = p.camera_basis();
         assert!(d_dot(r, u).abs() < 1e-6 && d_dot(u, f).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tez_uchishda_yerga_kirmaydi() {
+        // Toshkent atrofida pastdan, ghost rejimida pastga uchamiz: relyefdan past tushmasligi kerak
+        let w = World::new(1);
+        let d = crate::earth::latlon_dir(41.3, 69.28);
+        let ground = SEA_R as f64 + w.gen.terrain(d).h as f64;
+        let mut p = Player::new(d_mul(d, ground + 30.0));
+        p.flying = true;
+        p.fly_level = 3;
+        for _ in 0..120 {
+            p.update(&w, &Input { down: true, mv: [0.0, 0.9], ..Default::default() }, 0.016);
+            let g = SEA_R as f64 + w.gen.terrain(d_norm(p.pos)).h.max(w.gen.terrain(d_norm(p.pos)).wl) as f64;
+            assert!(d_len(p.pos) >= g + 0.4, "yerga kirdi: {} < {}", d_len(p.pos), g);
+        }
     }
 }

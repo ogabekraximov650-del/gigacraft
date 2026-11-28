@@ -400,6 +400,7 @@ impl Renderer {
         meshes: &[&GpuMesh],
         highlight: Option<&(D3, Vec<Vertex>)>,
         shadow_meshes: &[&GpuMesh],
+        stale: &[&GpuMesh],
     ) -> Stats {
         let mut st = Stats::default();
         // Soya xaritasi: yaqin ustunlar quyosh tomondan chiziladi
@@ -487,6 +488,28 @@ impl Renderer {
             }
             st.drawn += 1;
         }
+        // Eskirgan (almashtirilayotgan) meshlar: chuqurlik bo'yicha biroz orqaga suriladi — yangi mesh ustun turadi, titrash yo'q
+        unsafe {
+            glEnable(POLYGON_OFFSET_FILL);
+            glPolygonOffset(3.0, 512.0);
+        }
+        for m in stale {
+            let off = [
+                (m.origin[0] - v.pos[0]) as f32,
+                (m.origin[1] - v.pos[1]) as f32,
+                (m.origin[2] - v.pos[2]) as f32,
+            ];
+            let c = v3(off[0] + m.center[0], off[1] + m.center[1], off[2] + m.center[2]);
+            if !sphere_visible(&fr, c, m.radius) {
+                continue;
+            }
+            unsafe { glUniform3f(self.wu.off, off[0], off[1], off[2]) };
+            for &(vbo, n) in &m.opaque {
+                self.set_world_attribs(vbo);
+                unsafe { glDrawElements(TRIANGLES, n, UNSIGNED_SHORT, std::ptr::null()) };
+            }
+        }
+        unsafe { glDisable(POLYGON_OFFSET_FILL) };
         // Suv: yarim shaffof, chuqurlikka yozmaydi
         unsafe {
             glEnable(BLEND);

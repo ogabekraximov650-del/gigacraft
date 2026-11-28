@@ -237,7 +237,7 @@ impl App {
         let mut hide = Vec::new();
         for (k, age) in self.stale.iter_mut() {
             *age += dt;
-            if (idle && *age > 0.4) || *age > 12.0 {
+            if (idle && *age > 0.4) || *age > 6.0 {
                 hide.push(*k);
             }
         }
@@ -360,7 +360,13 @@ impl App {
         let meshes: Vec<&GpuMesh> = self
             .scene
             .iter()
-            .filter(|(k, m)| !m.is_empty() && self.is_visible(k))
+            .filter(|(k, m)| !m.is_empty() && self.streamer.is_wanted(k))
+            .map(|(_, m)| m)
+            .collect();
+        let stale_list: Vec<&GpuMesh> = self
+            .scene
+            .iter()
+            .filter(|(k, m)| !m.is_empty() && !self.streamer.is_wanted(k) && self.stale.contains_key(k))
             .map(|(_, m)| m)
             .collect();
         let hl: Option<(D3, Vec<Vertex>)> = if self.game.mode == Mode::Play && ready { self.game.target.map(|t| cell_box(&t.cell)) } else { None };
@@ -374,7 +380,7 @@ impl App {
         } else {
             Vec::new()
         };
-        self.stats = self.renderer.draw_scene(&view, &sky_state, horizon.max(6000.0) as f32, &meshes, hl.as_ref(), &shadow_meshes);
+        self.stats = self.renderer.draw_scene(&view, &sky_state, horizon.max(6000.0) as f32, &meshes, hl.as_ref(), &shadow_meshes, &stale_list);
         let layout = Layout::new(w as f32, h as f32);
         let state = self.game.ui_state();
         let mut hud = Hud::new(&self.atlas);
