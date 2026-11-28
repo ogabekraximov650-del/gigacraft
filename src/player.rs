@@ -1,5 +1,8 @@
-//! O'yinchi: harakat, sakrash, uchish, suzish va bloklar bilan to'qnashuv. 1 blok = 25 sm, o'yinchi bo'yi 7 blok (1.75 m).
+//! O'yinchi: harakat, sakrash, uchish, suzish va bloklar bilan to'qnashuv sayyora ustida (tortishish markazga qarab).
+//! 1 blok = 25 sm, o'yinchi bo'yi 7 blok (1.75 m).
 use crate::blocks::{solid, WATER};
+use crate::math::*;
+use crate::planet::*;
 use crate::world::World;
 
 /// Yarim kenglik (blok): 2 blok = 50 sm.
@@ -8,13 +11,14 @@ pub const HALF_W: f64 = 1.0;
 pub const HEIGHT: f64 = 7.0;
 /// Ko'z balandligi oyoqdan.
 pub const EYE: f64 = 6.4;
-pub const WALK: f32 = 17.2; // 4.3 m/s
-pub const GRAVITY: f32 = 128.0;
-pub const JUMP_V: f32 = 36.0; // ~5 blok = 1.25 m
+pub const WALK: f64 = 17.2; // 4.3 m/s
+pub const GRAVITY: f64 = 128.0;
+pub const JUMP_V: f64 = 36.0; // ~5 blok = 1.25 m
 pub const STEP_UP: f64 = 2.0; // 50 sm gacha pog'onaga o'zi chiqadi
-/// Uchish tezligi ko'paytirgichlari (1x, 3x, 10x, 30x). 0-darajadan boshqasida devorlardan o'tadi.
-pub const FLY_MULT: [f32; 4] = [1.0, 3.0, 10.0, 30.0];
-pub const FLY_BASE: f32 = 44.0;
+/// Uchish tezligi ko'paytirgichlari. 0-darajadan boshqasida devorlardan o'tadi.
+pub const FLY_MULT: [f64; 8] = [1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0];
+pub const FLY_LABELS: [&str; 8] = ["1X", "3X", "10X", "30X", "100X", "300X", "1000X", "3000X"];
+pub const FLY_BASE: f64 = 44.0;
 
 #[derive(Clone, Copy, Default)]
 pub struct Input {
@@ -26,9 +30,11 @@ pub struct Input {
 
 #[derive(Clone)]
 pub struct Player {
-    pub pos: [f64; 3],
-    pub vel: [f32; 3],
-    pub yaw: f32,
+    /// Sayyora markaziga nisbatan dunyo koordinatalari (oyoq nuqtasi).
+    pub pos: D3,
+    pub vel: D3,
+    /// Gorizontal (tegma tekislikdagi) oldinga yo'nalish, birlik vektor.
+    pub heading: D3,
     pub pitch: f32,
     pub on_ground: bool,
     pub flying: bool,
@@ -36,26 +42,57 @@ pub struct Player {
     pub in_water: bool,
 }
 
+/// Joyi `pos` bo'lgan o'yinchi uchun tegma asos: (o'ng, tepa, oldinga).
+fn tangent_basis(pos: D3, heading: D3) -> (D3, D3, D3) {
+    let up = d_norm(pos);
+    let h = d_norm(d_sub(heading, d_mul(up, d_dot(heading, up))));
+    let right = d_norm(d_cross(h, up));
+    (right, up, h)
+}
+
 impl Player {
-    pub fn new(pos: [f64; 3]) -> Player {
-        Player {
-            pos,
-            vel: [0.0; 3],
-            yaw: 0.0,
-            pitch: 0.0,
-            on_ground: false,
-            flying: false,
-            fly_level: 0,
-            in_water: false,
-        }
+    pub fn new(pos: D3) -> Player {
+        let up = d_norm(pos);
+        let r = if up[1].abs() > 0.95 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let heading = d_norm(d_sub(r, d_mul(up, d_dot(r, up))));
+        Player { pos, vel: [0.0; 3], heading, pitch: 0.0, on_ground: false, flying: false, fly_level: 0, in_water: false }
     }
 
-    pub fn eye(&self) -> [f64; 3] {
-        [self.pos[0], self.pos[1] + EYE, self.pos[2]]
+    pub fn up(&self) -> D3 {
+        d_norm(self.pos)
+    }
+
+    pub fn eye(&self) -> D3 {
+        d_add(self.pos, d_mul(self.up(), EYE))
+    }
+
+    /// Kamera asosi: (o'ng, tepa, oldinga) — qarash burchagi bilan.
+    pub fn camera_basis(&self) -> (D3, D3, D3) {
+        let (right, up, h) = tangent_basis(self.pos, self.heading);
+        let p = self.pitch as f64;
+        let fwd = d_add(d_mul(h, p.cos()), d_mul(up, p.sin()));
+        let cam_up = d_cross(right, fwd);
+        (right, d_norm(cam_up), fwd)
+    }
+
+    /// Tegma tekislikdagi asos (qarash burchagisiz): (o'ng, tepa, oldinga).
+    pub fn camera_basis_flat(&self) -> (D3, D3, D3) {
+        tangent_basis(self.pos, self.heading)
+    }
+
+    pub fn view_dir(&self) -> D3 {
+        self.camera_basis().2
+    }
+
+    /// Gorizontal burilish (radian, musbat — chapga).
+    pub fn turn(&mut self, angle: f64) {
+        let (_, up, h) = tangent_basis(self.pos, self.heading);
+        let side = d_cross(up, h);
+        self.heading = d_norm(d_add(d_mul(h, angle.cos()), d_mul(side, angle.sin())));
     }
 
     pub fn look(&mut self, dx: f32, dy: f32, sens: f32) {
-        self.yaw -= dx * sens;
+        self.turn(-(dx * sens) as f64);
         self.pitch = (self.pitch - dy * sens).clamp(-1.55, 1.55);
     }
 
@@ -63,14 +100,26 @@ impl Player {
         self.flying && self.fly_level > 0
     }
 
-    pub fn collides(&self, w: &World, p: [f64; 3]) -> bool {
-        let (x0, x1) = ((p[0] - HALF_W).floor() as i64, (p[0] + HALF_W - 1e-6).floor() as i64);
-        let (y0, y1) = (p[1].floor() as i64, (p[1] + HEIGHT - 1e-6).floor() as i64);
-        let (z0, z1) = ((p[2] - HALF_W).floor() as i64, (p[2] + HALF_W - 1e-6).floor() as i64);
-        for y in y0..=y1 {
-            for z in z0..=z1 {
-                for x in x0..=x1 {
-                    if solid(w.block(x, y, z)) {
+    pub fn altitude(&self) -> f64 {
+        altitude(self.pos)
+    }
+
+    /// O'yinchi tanasi (namunalar to'ri) `p` joyda to'siqqa tegadimi.
+    pub fn collides_at(&self, w: &World, p: D3, basis: (D3, D3, D3)) -> bool {
+        let (right, up, fwd) = basis;
+        const HS: [f64; 8] = [0.05, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.95];
+        const OFF: [f64; 3] = [-0.95, 0.0, 0.95];
+        let mut last = Cell { f: 255, u: -1, v: -1, r: -1 };
+        for &hy in &HS {
+            for &ox in &OFF {
+                for &oz in &OFF {
+                    let q = d_add(p, d_add(d_mul(up, hy), d_add(d_mul(right, ox), d_mul(fwd, oz))));
+                    let c = cell_at(q);
+                    if c == last {
+                        continue;
+                    }
+                    last = c;
+                    if solid(w.block(&c)) {
                         return true;
                     }
                 }
@@ -79,35 +128,35 @@ impl Player {
         false
     }
 
-    /// Bitta o'q bo'yicha siljish (kichik qadamlar bilan, devordan o'tib ketmasin).
-    fn move_axis(&mut self, w: &World, axis: usize, delta: f64) {
+    pub fn collides(&self, w: &World, p: D3) -> bool {
+        self.collides_at(w, p, tangent_basis(p, self.heading))
+    }
+
+    /// Bitta yo'nalish (birlik vektor) bo'yicha siljish: kichik qadamlar bilan. `true` — to'siqqa tegdi.
+    fn move_axis(&mut self, w: &World, axis: D3, basis: (D3, D3, D3), delta: f64, can_step: bool) -> bool {
         if delta == 0.0 {
-            return;
+            return false;
         }
+        let up = basis.1;
         let steps = (delta.abs() / 0.5).ceil().max(1.0) as usize;
         let d = delta / steps as f64;
         for _ in 0..steps {
-            let mut np = self.pos;
-            np[axis] += d;
-            if !self.collides(w, np) {
+            let np = d_add(self.pos, d_mul(axis, d));
+            if !self.collides_at(w, np, basis) {
                 self.pos = np;
                 continue;
             }
-            // Pog'onaga o'zi chiqish
-            if axis != 1 && (self.on_ground || self.in_water) && !self.flying {
-                let mut up = 1.0;
-                let mut done = false;
-                while up <= STEP_UP + 1e-9 {
-                    let mut t = np;
-                    t[1] += up;
-                    if !self.collides(w, t) {
+            if can_step {
+                let mut lift = 1.0;
+                while lift <= STEP_UP + 1e-9 {
+                    let t = d_add(np, d_mul(up, lift));
+                    if !self.collides_at(w, t, basis) {
                         self.pos = t;
-                        done = true;
                         break;
                     }
-                    up += 1.0;
+                    lift += 1.0;
                 }
-                if done {
+                if lift <= STEP_UP + 1e-9 {
                     continue;
                 }
             }
@@ -115,92 +164,92 @@ impl Player {
             let (mut lo, mut hi) = (0.0f64, d);
             for _ in 0..10 {
                 let mid = (lo + hi) * 0.5;
-                let mut t = self.pos;
-                t[axis] += mid;
-                if self.collides(w, t) {
+                let t = d_add(self.pos, d_mul(axis, mid));
+                if self.collides_at(w, t, basis) {
                     hi = mid;
                 } else {
                     lo = mid;
                 }
             }
-            self.pos[axis] += lo;
-            if axis == 1 && d < 0.0 {
-                self.on_ground = true;
-            }
-            self.vel[axis] = 0.0;
-            return;
+            self.pos = d_add(self.pos, d_mul(axis, lo));
+            return true;
         }
+        false
     }
 
     pub fn update(&mut self, w: &World, inp: &Input, dt: f32) {
-        let dt = dt.min(0.05);
-        let (fx, fz) = (-self.yaw.sin(), -self.yaw.cos());
-        let (rx, rz) = (self.yaw.cos(), -self.yaw.sin());
-        let (sx, sy) = (inp.mv[0], inp.mv[1]);
-        let head = [self.pos[0].floor() as i64, (self.pos[1] + 1.0).floor() as i64, self.pos[2].floor() as i64];
-        self.in_water = w.block(head[0], head[1], head[2]) == WATER;
+        let dt = (dt.min(0.05)) as f64;
+        // Parallel ko'chirish: oldinga yo'nalish doim tegma tekislikda
+        let basis = tangent_basis(self.pos, self.heading);
+        self.heading = basis.2;
+        let (right, up, fwd) = basis;
+        let (sx, sy) = (inp.mv[0] as f64, inp.mv[1] as f64);
+        let head = d_add(self.pos, up);
+        self.in_water = w.block(&cell_at(head)) == WATER;
 
         if self.flying {
-            let sp = FLY_BASE * FLY_MULT[self.fly_level.min(3)];
-            let mut v = [(fx * sy + rx * sx) * sp, 0.0, (fz * sy + rz * sx) * sp];
+            let sp = FLY_BASE * FLY_MULT[self.fly_level.min(FLY_MULT.len() - 1)];
+            let mut v = d_add(d_mul(fwd, sy * sp), d_mul(right, sx * sp));
             if inp.jump {
-                v[1] = sp * 0.8;
+                v = d_add(v, d_mul(up, sp * 0.8));
             } else if inp.down {
-                v[1] = -sp * 0.8;
+                v = d_sub(v, d_mul(up, sp * 0.8));
             }
             self.vel = v;
-            let (dx, dy, dz) = (v[0] as f64 * dt as f64, v[1] as f64 * dt as f64, v[2] as f64 * dt as f64);
             if self.ghost() {
-                self.pos[0] += dx;
-                self.pos[1] += dy;
-                self.pos[2] += dz;
+                self.pos = d_add(self.pos, d_mul(v, dt));
             } else {
-                self.move_axis(w, 0, dx);
-                self.move_axis(w, 2, dz);
-                self.move_axis(w, 1, dy);
+                self.move_axis(w, right, basis, d_dot(v, right) * dt, false);
+                self.move_axis(w, fwd, basis, d_dot(v, fwd) * dt, false);
+                self.move_axis(w, up, basis, d_dot(v, up) * dt, false);
             }
             self.on_ground = false;
             return;
         }
 
         let speed = if self.in_water { WALK * 0.55 } else { WALK };
-        let target = [(fx * sy + rx * sx) * speed, (fz * sy + rz * sx) * speed];
+        let (mut vr, mut vf, mut vu) = (d_dot(self.vel, right), d_dot(self.vel, fwd), d_dot(self.vel, up));
         let k = if self.on_ground || self.in_water { 14.0 } else { 3.5 };
         let a = (k * dt).min(1.0);
-        self.vel[0] += (target[0] - self.vel[0]) * a;
-        self.vel[2] += (target[1] - self.vel[2]) * a;
-
+        vr += (sx * speed - vr) * a;
+        vf += (sy * speed - vf) * a;
         if self.in_water {
-            self.vel[1] -= GRAVITY * 0.25 * dt;
-            self.vel[1] *= 1.0 - (2.5 * dt).min(0.5);
+            vu -= GRAVITY * 0.25 * dt;
+            vu *= 1.0 - (2.5 * dt).min(0.5);
             if inp.jump {
-                self.vel[1] = 22.0;
+                vu = 22.0;
             } else if inp.down {
-                self.vel[1] = -22.0;
+                vu = -22.0;
             }
         } else {
-            self.vel[1] = (self.vel[1] - GRAVITY * dt).max(-220.0);
+            vu = (vu - GRAVITY * dt).max(-220.0);
             if inp.jump && self.on_ground {
-                self.vel[1] = JUMP_V;
+                vu = JUMP_V;
             }
         }
         self.on_ground = false;
-        let (dx, dy, dz) = (
-            self.vel[0] as f64 * dt as f64,
-            self.vel[1] as f64 * dt as f64,
-            self.vel[2] as f64 * dt as f64,
-        );
-        self.move_axis(w, 1, dy);
-        self.move_axis(w, 0, dx);
-        self.move_axis(w, 2, dz);
-        // Yerga tegib turishni aniqlash (bo'sh joyda harakatsiz bo'lsa ham)
-        if !self.on_ground {
-            let mut t = self.pos;
-            t[1] -= 0.05;
-            if self.vel[1] <= 0.0 && self.collides(w, t) {
+        if self.move_axis(w, up, basis, vu * dt, false) {
+            if vu < 0.0 {
+                self.on_ground = true;
+            }
+            vu = 0.0;
+        }
+        let can_step = self.on_ground || self.in_water;
+        if self.move_axis(w, right, basis, vr * dt, can_step) {
+            vr = 0.0;
+        }
+        if self.move_axis(w, fwd, basis, vf * dt, can_step) {
+            vf = 0.0;
+        }
+        self.vel = d_add(d_add(d_mul(right, vr), d_mul(fwd, vf)), d_mul(up, vu));
+        if !self.on_ground && vu <= 0.0 {
+            let t = d_sub(self.pos, d_mul(up, 0.05));
+            if self.collides_at(w, t, basis) {
                 self.on_ground = true;
             }
         }
+        // Ko'p yurgandan keyin asos yangilanadi (egrilik)
+        self.heading = tangent_basis(self.pos, self.heading).2;
     }
 }
 
@@ -208,124 +257,172 @@ impl Player {
 mod tests {
     use super::*;
     use crate::blocks::STONE;
+    use std::collections::HashSet;
 
-    /// y=8999 balandlikda 60x60 tosh pol (havoda): tabiiy dunyoga bog'liq emas.
-    fn world_with_floor() -> (World, f64) {
+    const HIGH: i64 = SEA_R + 9000;
+
+    /// Havodagi tosh maydoncha (platforma): tabiiy relyefga bog'liq emas. Qaytaradi: (dunyo, tik turgan joy).
+    fn world_with_floor() -> (World, D3) {
         let w = World::new(1);
-        for x in -30..30 {
-            for z in -30..30 {
-                w.set_block(x, 8999, z, STONE);
+        let (f, u0, v0) = (2u8, 30_000_000i64, 30_000_000i64);
+        for du in -60..60 {
+            for dv in -60..60 {
+                w.set_block(&Cell { f, u: u0 + du, v: v0 + dv, r: HIGH - 1 }, STONE);
             }
         }
-        (w, 9000.0)
+        (w, d_mul(dir(f, u0 as f64 + 0.5, v0 as f64 + 0.5), HIGH as f64))
     }
 
     fn run(p: &mut Player, w: &World, inp: &Input, secs: f32) {
-        let n = (secs / 0.016) as usize;
-        for _ in 0..n {
+        for _ in 0..(secs / 0.016) as usize {
             p.update(w, inp, 0.016);
+        }
+    }
+
+    fn fill_line(w: &World, p: &Player, ahead: f64, thick: f64, height: i64) {
+        let (right, up, fwd) = tangent_basis(p.pos, p.heading);
+        let mut set = HashSet::new();
+        let mut a = 0.0;
+        while a < thick {
+            for k in -30..=30 {
+                for hy in 0..height {
+                    let q = d_add(p.pos, d_add(d_mul(fwd, ahead + a), d_add(d_mul(right, k as f64 * 0.5), d_mul(up, 0.5 + hy as f64))));
+                    set.insert(cell_at(q));
+                }
+            }
+            a += 0.5;
+        }
+        for c in set {
+            w.set_block(&c, STONE);
         }
     }
 
     #[test]
     fn tushadi_va_polga_qo_nadi() {
-        let (w, fy) = world_with_floor();
-        let mut p = Player::new([0.5, fy + 20.0, 0.5]);
+        let (w, floor) = world_with_floor();
+        let start = d_add(floor, d_mul(d_norm(floor), 20.0));
+        let mut p = Player::new(start);
         run(&mut p, &w, &Input::default(), 1.5);
         assert!(p.on_ground);
-        assert!((p.pos[1] - fy).abs() < 0.05, "y={}", p.pos[1]);
+        assert!((p.altitude() + SEA_R as f64 - HIGH as f64).abs() < 0.1, "balandlik {}", p.pos[0]);
     }
 
     #[test]
     fn sakrash_balandligi_besh_blok() {
-        let (w, fy) = world_with_floor();
-        let mut p = Player::new([0.5, fy, 0.5]);
+        let (w, floor) = world_with_floor();
+        let mut p = Player::new(floor);
         run(&mut p, &w, &Input::default(), 0.3);
         assert!(p.on_ground);
+        let base = d_len(p.pos);
         let inp = Input { jump: true, ..Default::default() };
-        let mut maxy = fy;
+        let mut maxr = base;
         for _ in 0..80 {
             p.update(&w, &inp, 0.016);
-            maxy = maxy.max(p.pos[1]);
+            maxr = maxr.max(d_len(p.pos));
         }
-        let h = maxy - fy;
+        let h = maxr - base;
         assert!(h > 4.3 && h < 5.8, "sakrash {h} blok");
     }
 
     #[test]
     fn yurish_tezligi_va_devor() {
-        let (w, fy) = world_with_floor();
-        let mut p = Player::new([0.0, fy, 0.0]);
+        let (w, floor) = world_with_floor();
+        let mut p = Player::new(floor);
         run(&mut p, &w, &Input::default(), 0.3);
-        // oldinga (-z) yurish: 1 soniyada ~17 blok
-        let z0 = p.pos[2];
+        let start = p.pos;
         run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 1.0);
-        let d = z0 - p.pos[2];
+        let d = d_len(d_sub(p.pos, start));
         assert!(d > 14.0 && d < 19.0, "yurdi {d}");
-        // 5 blok balandlikdagi devor (o'tib bo'lmaydi)
-        for y in 9000..9005 {
-            for x in -30..30 {
-                w.set_block(x, y, -25, STONE);
-            }
-        }
-        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 3.0);
-        assert!(p.pos[2] > -23.05, "devordan o'tib ketdi: z={}", p.pos[2]);
+        // 5 blok balandlikdagi devor (o'tib bo'lmaydi), 14 blok oldinda
+        let before = p.pos;
+        fill_line(&w, &p, 14.0, 1.0, 5);
+        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 2.0);
+        let walked = d_len(d_sub(p.pos, before));
+        assert!(walked > 10.0 && walked < 14.6, "devordan o'tib ketdi yoki yurmadi: {walked}");
     }
 
     #[test]
     fn ikki_blokli_pogonaga_chiqadi() {
-        let (w, fy) = world_with_floor();
-        for y in 9000..9002 {
-            for x in -30..30 {
-                for z in -20..-10 {
-                    w.set_block(x, y, z, STONE);
-                }
-            }
-        }
-        let mut p = Player::new([0.0, fy, 0.0]);
+        let (w, floor) = world_with_floor();
+        let mut p = Player::new(floor);
+        run(&mut p, &w, &Input::default(), 0.3);
+        let r0 = d_len(p.pos);
+        fill_line(&w, &p, 6.0, 8.0, 2);
         run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 1.0);
-        assert!(p.pos[1] > fy + 1.5, "pog'onaga chiqmadi y={}", p.pos[1]);
+        assert!(d_len(p.pos) > r0 + 1.5, "pog'onaga chiqmadi: {} -> {}", r0, d_len(p.pos));
     }
 
     #[test]
     fn uchish_va_ghost() {
-        let (w, fy) = world_with_floor();
-        let mut p = Player::new([0.0, fy + 10.0, 0.0]);
+        let (w, floor) = world_with_floor();
+        let mut p = Player::new(d_add(floor, d_mul(d_norm(floor), 10.0)));
         p.flying = true;
+        let r0 = d_len(p.pos);
         run(&mut p, &w, &Input { jump: true, ..Default::default() }, 1.0);
-        assert!(p.pos[1] > fy + 30.0);
+        assert!(d_len(p.pos) > r0 + 30.0);
         p.fly_level = 2;
         assert!(p.ghost());
-        let z0 = p.pos[2];
+        let s = p.pos;
         run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 1.0);
-        assert!(z0 - p.pos[2] > 300.0, "tez uchish {}", z0 - p.pos[2]);
+        assert!(d_len(d_sub(p.pos, s)) > 300.0, "tez uchish {}", d_len(d_sub(p.pos, s)));
     }
 
     #[test]
     fn suvda_botmaydi_va_suzadi() {
         let w = World::new(1);
-        let y0 = 9000;
-        for x in -10..10 {
-            for z in -10..10 {
-                for y in y0..y0 + 30 {
-                    w.set_block(x, y, z, WATER);
+        let (f, u0, v0) = (3u8, 25_000_000i64, 25_000_000i64);
+        let mut set = HashSet::new();
+        for du in -10..10 {
+            for dv in -10..10 {
+                for dr in 0..30 {
+                    set.insert(Cell { f, u: u0 + du, v: v0 + dv, r: HIGH + dr });
                 }
-                w.set_block(x, y0 - 1, z, STONE);
+                w.set_block(&Cell { f, u: u0 + du, v: v0 + dv, r: HIGH - 1 }, STONE);
             }
         }
-        let mut p = Player::new([0.5, y0 as f64 + 20.0, 0.5]);
+        for c in set {
+            w.set_block(&c, WATER);
+        }
+        let top = d_mul(dir(f, u0 as f64 + 0.5, v0 as f64 + 0.5), (HIGH + 20) as f64);
+        let mut p = Player::new(top);
         run(&mut p, &w, &Input::default(), 3.0);
-        assert!(p.on_ground || p.pos[1] < y0 as f64 + 2.0);
+        assert!(p.altitude() + (SEA_R as f64) < HIGH as f64 + 2.0, "tubiga cho'kmadi");
         run(&mut p, &w, &Input { jump: true, ..Default::default() }, 1.5);
-        assert!(p.pos[1] > y0 as f64 + 10.0, "suzib chiqmadi y={}", p.pos[1]);
+        assert!(d_len(p.pos) > HIGH as f64 + 10.0, "suzib chiqmadi {}", d_len(p.pos) - HIGH as f64);
     }
 
     #[test]
-    fn qarash_burchagi_cheklanadi() {
-        let mut p = Player::new([0.0; 3]);
+    fn qarash_va_asos_ortogonal() {
+        let mut p = Player::new(d_mul(dir(0, 1.0e7, 2.0e7), SEA_R as f64 + 30.0));
         p.look(0.0, -100000.0, 0.01);
         assert!(p.pitch <= 1.55);
         p.look(0.0, 100000.0, 0.01);
         assert!(p.pitch >= -1.55);
+        p.look(120.0, 0.0, 0.03);
+        let (r, u, f) = p.camera_basis();
+        assert!(d_dot(r, u).abs() < 1e-9 && d_dot(r, f).abs() < 1e-9 && d_dot(u, f).abs() < 1e-9);
+        assert!((d_len(r) - 1.0).abs() < 1e-9 && (d_len(u) - 1.0).abs() < 1e-9 && (d_len(f) - 1.0).abs() < 1e-9);
+        // chapga burilganda yo'nalish o'zgaradi
+        let h0 = p.heading;
+        p.turn(0.5);
+        assert!(d_dot(h0, p.heading) < 0.9);
+        assert!(d_dot(p.heading, p.up()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sayyorani_aylanib_chiqish_yo_nalishni_saqlaydi() {
+        // Ghost rejimida uzoq masofa bosib o'tilgach tepa vektor markazdan chiqadi va asos ortogonal qoladi
+        let w = World::new(1);
+        let mut p = Player::new(d_mul(dir(0, 3.0e7, 3.0e7), SEA_R as f64 + 500.0));
+        p.flying = true;
+        p.fly_level = 7;
+        let start = p.pos;
+        for _ in 0..4000 {
+            p.update(&w, &Input { mv: [0.0, 1.0], ..Default::default() }, 0.016);
+        }
+        assert!(d_len(d_sub(p.pos, start)) > 1.0e6, "uzoqqa bormadi");
+        assert!((p.altitude() - 500.0).abs() < 2000.0, "balandlik yo'qoldi: {}", p.altitude());
+        let (r, u, f) = p.camera_basis();
+        assert!(d_dot(r, u).abs() < 1e-6 && d_dot(u, f).abs() < 1e-6);
     }
 }

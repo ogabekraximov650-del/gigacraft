@@ -1,7 +1,7 @@
 //! Uzoq relyef plitalari keshi: xotirada (LRU) va diskda. Bir marta qurilgan plita qayta hisoblanmaydi:
 //! guruh tarkibi o'zgarganda yoki orqaga qaytilganda tayyor ma'lumot olinadi.
 use crate::gen::Gen;
-use crate::lod;
+use crate::lod::{self, Leaf};
 use crate::mesh::Vertex;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ const MEM_VERTS: usize = 1_500_000;
 const DISK_MAX: u64 = 256 * 1024 * 1024;
 const DISK_KEEP: u64 = 192 * 1024 * 1024;
 
-type Key = (u32, i64, i64);
+type Key = Leaf;
 
 struct Mem {
     map: HashMap<Key, (Arc<Vec<Vertex>>, u64)>,
@@ -120,12 +120,11 @@ impl TileCache {
     }
 
     fn path(&self, k: Key) -> Option<PathBuf> {
-        self.dir.as_ref().map(|d| d.join(format!("t{}_{}_{}.bin", k.0, k.1, k.2)))
+        self.dir.as_ref().map(|d| d.join(format!("t{}_{}_{}_{}.bin", k.f, k.l, k.tu, k.tv)))
     }
 
     /// Plita cho'qqilari: xotira -> disk -> qurish (qurilsa diskka yoziladi).
-    pub fn get(&self, g: &Gen, level: u32, tx: i64, tz: i64) -> Arc<Vec<Vertex>> {
-        let k = (level, tx, tz);
+    pub fn get(&self, g: &Gen, k: Leaf) -> Arc<Vec<Vertex>> {
         {
             let mut m = self.mem.lock().unwrap();
             m.tick += 1;
@@ -138,7 +137,7 @@ impl TileCache {
         let from_disk = self.path(k).and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b));
         let (v, built) = match from_disk {
             Some(v) => (v, false),
-            None => (lod::build_tile(g, level, tx, tz), true),
+            None => (lod::build_tile(g, k), true),
         };
         if built {
             if let Some(p) = self.path(k) {
@@ -193,7 +192,7 @@ mod tests {
     #[test]
     fn kodlash_aylanadi() {
         let g = Gen::new(3);
-        let v = lod::build_tile(&g, 2, 1, -1);
+        let v = lod::build_tile(&g, Leaf { f: 2, l: 2, tu: 100, tv: 200 });
         let b = encode(&v);
         assert_eq!(b.len(), v.len() * 20);
         assert_eq!(decode(&b).unwrap(), v);
@@ -204,8 +203,9 @@ mod tests {
     fn xotira_keshi_ayni_ob_yektni_qaytaradi() {
         let g = Gen::new(3);
         let c = TileCache::new(None);
-        let a = c.get(&g, 3, 0, 0);
-        let b = c.get(&g, 3, 0, 0);
+        let lf = Leaf { f: 1, l: 3, tu: 10, tv: 20 };
+        let a = c.get(&g, lf);
+        let b = c.get(&g, lf);
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!(c.mem_tiles(), 1);
     }
@@ -215,15 +215,16 @@ mod tests {
         let g = Gen::new(3);
         let d = tmp("disk");
         let c1 = TileCache::new(Some((d.clone(), "v1".into())));
-        let a = c1.get(&g, 2, 2, 2);
-        assert!(std::path::Path::new(&format!("{d}/t2_2_2.bin")).exists());
+        let lf = Leaf { f: 2, l: 2, tu: 2, tv: 2 };
+        let a = c1.get(&g, lf);
+        assert!(std::path::Path::new(&format!("{d}/t2_2_2_2.bin")).exists());
         // yangi kesh (xotira bo'sh) diskdan o'qiydi va bir xil natija beradi
         let c2 = TileCache::new(Some((d.clone(), "v1".into())));
-        let b = c2.get(&g, 2, 2, 2);
+        let b = c2.get(&g, lf);
         assert_eq!(*a, *b);
         // versiya o'zgarsa fayllar o'chadi
         let _c3 = TileCache::new(Some((d.clone(), "v2".into())));
-        assert!(!std::path::Path::new(&format!("{d}/t2_2_2.bin")).exists());
+        assert!(!std::path::Path::new(&format!("{d}/t2_2_2_2.bin")).exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -233,7 +234,7 @@ mod tests {
         let mut c = TileCache::new(None);
         c.cap = 30_000;
         for i in 0..60 {
-            let _ = c.get(&g, 1, i, 0);
+            let _ = c.get(&g, Leaf { f: 0, l: 1, tu: 50_000 + i, tv: 70_000 });
         }
         let m = c.mem.lock().unwrap();
         assert!(m.verts <= 30_000 + 20_000, "{}", m.verts);

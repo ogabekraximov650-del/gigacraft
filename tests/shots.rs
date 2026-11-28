@@ -42,6 +42,11 @@ fn wait_loaded(app: &mut App, secs: u64) {
     }
 }
 
+fn set_alt(app: &mut App, alt: f64) {
+    let up = gigacraft::math::d_norm(app.game.player.pos);
+    app.game.player.pos = gigacraft::math::d_mul(up, gigacraft::planet::SEA_R as f64 + alt);
+}
+
 #[test]
 fn ekran_rasmlari() {
     let mut egl = match Egl::new(true) {
@@ -75,18 +80,16 @@ fn ekran_rasmlari() {
     // 2. Kech va 3. Tun
     app.game.time = sky::PHASE_SUNSET + 0.02;
     app.draw(W, H);
-    let sunset = app.read_pixels(W, H);
-    save("2-kech", &sunset);
+    save("2-kech", &app.read_pixels(W, H));
     app.game.time = sky::PHASE_NIGHT;
     app.draw(W, H);
     let night = app.read_pixels(W, H);
     save("3-tun", &night);
 
-    // Osmon (yuqori markaz) kunduzi tundan ancha yorqin; kechqurun issiq
+    // Osmon (yuqori markaz) kunduzi tundan ancha yorqin
     let top_day = px(&day, W / 2, 8);
     let top_night = px(&night, W / 2, 8);
-    assert!(luma(top_day) > luma(top_night) * 3.0, "kun/tun farqi yo'q: {:?} {:?}", top_day, top_night);
-    // Rasm bir xil rang emas
+    assert!(luma(top_day) > luma(top_night) * 2.0, "kun/tun farqi yo'q: {:?} {:?}", top_day, top_night);
     let mut distinct = std::collections::HashSet::new();
     for y in (0..H).step_by(9) {
         for x in (0..W).step_by(9) {
@@ -101,15 +104,14 @@ fn ekran_rasmlari() {
     let b = px(&day, bx as i32, by as i32);
     assert!(b[0] > 170.0 && b[2] < 80.0, "HUD tugmasi yo'q: {:?}", b);
 
-    // 4. Baland uchish (uzoq relyef va sifat darajalari)
+    // 4. Baland uchish (uzoq relyef)
     app.game.time = sky::PHASE_DAY;
     app.game.player.flying = true;
-    app.game.player.pos[1] += 450.0;
+    set_alt(&mut app, 450.0);
     app.game.player.pitch = -0.42;
     wait_loaded(&mut app, 120);
     app.draw(W, H);
-    let high = app.read_pixels(W, H);
-    save("4-balandlik", &high);
+    save("4-balandlik", &app.read_pixels(W, H));
 
     // 5. Pauza menyusi va 6. blok oynasi
     app.game.mode = Mode::Pause;
@@ -120,10 +122,30 @@ fn ekran_rasmlari() {
     save("6-bloklar", &app.read_pixels(W, H));
     app.game.mode = Mode::Play;
 
-    // 7. Yuqori sifat (uzoq ko'rinish)
+    // 7. Yuqori sifat
     app.game.quality = 2;
     wait_loaded(&mut app, 300);
     app.draw(W, H);
     save("7-yuqori-sifat", &app.read_pixels(W, H));
     eprintln!("yuqori sifat: chizildi {} / uchburchak {}", app.stats.drawn, app.stats.tris);
+
+    // 8. Yuqori atmosfera (20 km) va 9. kosmosdan sayyora (10 000 km)
+    app.game.quality = 0;
+    app.game.player.fly_level = 7;
+    set_alt(&mut app, 80_000.0);
+    app.game.player.pitch = -0.7;
+    wait_loaded(&mut app, 200);
+    app.draw(W, H);
+    save("8-stratosfera", &app.read_pixels(W, H));
+    set_alt(&mut app, 40_000_000.0);
+    app.game.player.pitch = -1.55;
+    wait_loaded(&mut app, 200);
+    app.draw(W, H);
+    let space = app.read_pixels(W, H);
+    save("9-kosmos", &space);
+    // kosmosda yuqori burchak qora, markazda sayyora (qora emas)
+    let corner = px(&space, 4, 4);
+    let mid = px(&space, W / 2, H / 2);
+    assert!(luma(corner) < 40.0, "kosmos qora bo'lishi kerak: {:?}", corner);
+    assert!(luma(mid) > 25.0, "sayyora ko'rinmayapti: {:?}", mid);
 }

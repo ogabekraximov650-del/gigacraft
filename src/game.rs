@@ -1,16 +1,16 @@
 //! O'yin mantig'i (GL siz): teginish boshqaruvi, o'yinchi, blok qo'yish/buzish, pauza va sozlamalar, saqlash.
 use crate::blocks::*;
-use crate::gen::SEA;
-use crate::math::{forward, v3};
+use crate::math::*;
+use crate::planet::*;
 use crate::player::{Input, Player, FLY_MULT};
 use crate::ray::{raycast, Hit};
 use crate::sky::{self, DAY_SECS};
 use crate::ui::*;
-use crate::world::{World, CP};
+use crate::world::World;
 use std::sync::Arc;
 
 /// Blok qo'yish/buzish masofasi (blok): 28 blok = 7 m.
-pub const REACH: f32 = 28.0;
+pub const REACH: f64 = 28.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Role {
@@ -39,7 +39,8 @@ pub struct Game {
     pub h: f32,
     pub touches: Vec<Touch>,
     pub target: Option<Hit>,
-    pub dirty: Vec<CP>,
+    /// Qayta qurish kerak bo'lgan ustunlar (yuz, cu, cv).
+    pub dirty: Vec<(u8, i32, i32)>,
     pub toast: Option<(String, f32)>,
     pub fps: f32,
     pub loading: f32,
@@ -48,8 +49,8 @@ pub struct Game {
 
 /// O'yin sessiyalari orasida saqlanadigan holat.
 pub struct Saved {
-    pub pos: [f64; 3],
-    pub yaw: f32,
+    pub pos: D3,
+    pub heading: D3,
     pub pitch: f32,
     pub flying: bool,
     pub hotbar: [u8; 9],
@@ -59,28 +60,34 @@ pub struct Saved {
     pub sens: f32,
 }
 
-/// Dengizdan va tog'dan uzoq, o't qoplagan joyni qidiradi (spiral bo'ylab).
-pub fn find_spawn(world: &World) -> [f64; 3] {
+/// Quruqlikdagi o't qoplagan joyni qidiradi (sayyora bo'ylab spiral).
+pub fn find_spawn(world: &World) -> D3 {
     let g = &world.gen;
-    for ring in 0..120i64 {
-        let n = (ring * 6).max(1);
-        for k in 0..n {
-            let a = k as f64 / n as f64 * std::f64::consts::TAU;
-            let (x, z) = ((a.cos() * ring as f64 * 48.0) as i64, (a.sin() * ring as f64 * 48.0) as i64);
-            let h = g.height(x, z);
-            if h > SEA + 4 && h < SEA + 160 && g.surface(x, z, h) == GRASS {
-                let mut p = [x as f64 + 0.5, h as f64 + 1.0, z as f64 + 0.5];
-                let pl = Player::new(p);
-                let mut tries = 0;
-                while pl.collides(world, p) && tries < 120 {
-                    p[1] += 1.0;
-                    tries += 1;
-                }
-                return p;
+    let n = 4000;
+    for i in 0..n {
+        let y = (1.0 - 2.0 * (i as f64 + 0.5) / n as f64) * 0.7;
+        let rr = (1.0 - y * y).sqrt();
+        let phi = i as f64 * 2.399963229728653;
+        let d = [phi.cos() * rr, y, phi.sin() * rr];
+        let (f, a, b) = dir_to_face(d);
+        let (u, v) = (a as i64, b as i64);
+        if u < 300 || v < 300 || u > N - 300 || v > N - 300 {
+            continue;
+        }
+        let (s, kind) = g.surf_at(f, u, v);
+        let h = s - SEA_R;
+        if h > 4 && h < 200 && kind == GRASS {
+            let mut p = d_mul(dir(f, u as f64 + 0.5, v as f64 + 0.5), s as f64 + 1.0 + 0.01);
+            let pl = Player::new(p);
+            let mut tries = 0;
+            while pl.collides(world, p) && tries < 120 {
+                p = d_add(p, d_mul(d_norm(p), 1.0));
+                tries += 1;
             }
+            return p;
         }
     }
-    [0.5, SEA as f64 + 80.0, 0.5]
+    d_mul([0.0, 1.0, 0.0], SEA_R as f64 + 80.0)
 }
 
 impl Game {
@@ -107,7 +114,7 @@ impl Game {
         };
         if let Some(s) = saved {
             g.player.pos = s.pos;
-            g.player.yaw = s.yaw;
+            g.player.heading = s.heading;
             g.player.pitch = s.pitch;
             g.player.flying = s.flying;
             g.hotbar = s.hotbar;
@@ -240,8 +247,8 @@ impl Game {
         self.sens = self.sens.clamp(0.4, 2.5);
     }
 
-    pub fn eye_dir(&self) -> crate::math::V3 {
-        forward(self.player.yaw, self.player.pitch)
+    pub fn eye_dir(&self) -> D3 {
+        self.player.view_dir()
     }
 
     fn aim(&mut self) {
@@ -251,7 +258,7 @@ impl Game {
     pub fn break_block(&mut self) {
         self.aim();
         if let Some(h) = self.target {
-            let d = self.world.set_block(h.pos[0], h.pos[1], h.pos[2], AIR);
+            let d = self.world.set_block(&h.cell, AIR);
             self.dirty.extend(d);
             self.aim();
         }
@@ -264,20 +271,15 @@ impl Game {
         }
         self.aim();
         let Some(h) = self.target else { return };
-        let p = [h.pos[0] + h.face[0], h.pos[1] + h.face[1], h.pos[2] + h.face[2]];
         // O'yinchi ichiga blok qo'ymaymiz
-        let pp = self.player.pos;
-        let (hw, ht) = (crate::player::HALF_W, crate::player::HEIGHT);
-        let overlap = (p[0] as f64) < pp[0] + hw
-            && (p[0] as f64 + 1.0) > pp[0] - hw
-            && (p[1] as f64) < pp[1] + ht
-            && (p[1] as f64 + 1.0) > pp[1]
-            && (p[2] as f64) < pp[2] + hw
-            && (p[2] as f64 + 1.0) > pp[2] - hw;
+        let (right, up, fwd) = self.player.camera_basis_flat();
+        let rel = d_sub(center(&h.place), self.player.pos);
+        let (x, y, z) = (d_dot(rel, right), d_dot(rel, up), d_dot(rel, fwd));
+        let overlap = x.abs() < crate::player::HALF_W + 0.5 && z.abs() < crate::player::HALF_W + 0.5 && y > -0.5 && y < crate::player::HEIGHT + 0.5;
         if overlap && !self.player.ghost() {
             return;
         }
-        let d = self.world.set_block(p[0], p[1], p[2], b);
+        let d = self.world.set_block(&h.place, b);
         self.dirty.extend(d);
         self.aim();
     }
@@ -338,9 +340,11 @@ impl Game {
                 _ => None,
             })
             .collect();
-        let p = self.player.pos;
-        let eye = self.player.eye();
-        let underwater = self.world.block(eye[0].floor() as i64, eye[1].floor() as i64, eye[2].floor() as i64) == WATER;
+        let up = self.player.up();
+        let lat = up[1].asin().to_degrees();
+        let lon = up[2].atan2(up[0]).to_degrees();
+        let alt_m = self.player.altitude() / 4.0;
+        let underwater = self.world.block(&cell_at(self.player.eye())) == WATER;
         UiState {
             mode: self.mode,
             hotbar: self.hotbar,
@@ -349,7 +353,11 @@ impl Game {
             fly_level: self.player.fly_level,
             joy,
             down,
-            info: format!("X {:.0}  Y {:.0}  Z {:.0} M  |  {:.0} FPS", p[0] / 4.0, p[1] / 4.0, p[2] / 4.0, self.fps),
+            info: if alt_m.abs() < 10_000.0 {
+                format!("LAT {:.2}  LON {:.2}  ALT {:.0} M  |  {:.0} FPS", lat, lon, alt_m, self.fps)
+            } else {
+                format!("LAT {:.2}  LON {:.2}  ALT {:.0} KM  |  {:.0} FPS", lat, lon, alt_m / 1000.0, self.fps)
+            },
             fps: self.fps,
             quality: self.quality,
             sens: self.sens,
@@ -362,7 +370,7 @@ impl Game {
     pub fn saved(&self) -> Saved {
         Saved {
             pos: self.player.pos,
-            yaw: self.player.yaw,
+            heading: self.player.heading,
             pitch: self.player.pitch,
             flying: self.player.flying,
             hotbar: self.hotbar,
@@ -372,20 +380,14 @@ impl Game {
             sens: self.sens,
         }
     }
-
-    pub fn eye_vec(&self) -> crate::math::V3 {
-        let e = self.player.eye();
-        v3(e[0] as f32, e[1] as f32, e[2] as f32)
-    }
 }
 
 /// Saqlash fayli: sarlavha + o'yinchi holati + tahrirlar.
 pub fn encode_save(s: &Saved, edits: &[u8]) -> Vec<u8> {
-    let mut o = b"GCS1".to_vec();
-    for v in s.pos {
+    let mut o = b"GCS2".to_vec();
+    for v in s.pos.iter().chain(s.heading.iter()) {
         o.extend_from_slice(&v.to_le_bytes());
     }
-    o.extend_from_slice(&s.yaw.to_le_bytes());
     o.extend_from_slice(&s.pitch.to_le_bytes());
     o.push(s.flying as u8);
     o.extend_from_slice(&s.hotbar);
@@ -399,16 +401,17 @@ pub fn encode_save(s: &Saved, edits: &[u8]) -> Vec<u8> {
 }
 
 pub fn decode_save(d: &[u8]) -> Option<(Saved, &[u8])> {
-    if d.len() < 4 + 24 + 8 + 1 + 9 + 1 + 4 + 1 + 4 + 4 || &d[0..4] != b"GCS1" {
+    if d.len() < 4 + 48 + 4 + 1 + 9 + 1 + 4 + 1 + 4 + 4 || &d[0..4] != b"GCS2" {
         return None;
     }
     let f64_at = |o: usize| f64::from_le_bytes(d[o..o + 8].try_into().unwrap());
     let f32_at = |o: usize| f32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let mut o = 4;
     let pos = [f64_at(o), f64_at(o + 8), f64_at(o + 16)];
-    o += 24;
-    let (yaw, pitch) = (f32_at(o), f32_at(o + 4));
-    o += 8;
+    let heading = [f64_at(o + 24), f64_at(o + 32), f64_at(o + 40)];
+    o += 48;
+    let pitch = f32_at(o);
+    o += 4;
     let flying = d[o] != 0;
     o += 1;
     let mut hotbar = [0u8; 9];
@@ -425,32 +428,35 @@ pub fn decode_save(d: &[u8]) -> Option<(Saved, &[u8])> {
     let n = u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) as usize;
     o += 4;
     let edits = d.get(o..o + n)?;
-    if pos.iter().any(|v| !v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() || !time.is_finite() || !sens.is_finite() {
+    if pos.iter().chain(heading.iter()).any(|v| !v.is_finite()) || !pitch.is_finite() || !time.is_finite() || !sens.is_finite() {
         return None;
     }
-    if hotbar.iter().any(|&b| b >= COUNT) {
+    if d_len(pos) < 1000.0 || hotbar.iter().any(|&b| b >= COUNT) {
         return None;
     }
-    Some((Saved { pos, yaw, pitch, flying, hotbar, sel, time, quality, sens }, edits))
+    Some((Saved { pos, heading, pitch, flying, hotbar, sel, time, quality, sens }, edits))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Havodagi tosh pol ustida o'yin: tabiiy dunyoga bog'liq emas.
+    const HIGH: i64 = SEA_R + 9000;
+
+    /// Havodagi qalin tosh maydoncha ustida o'yin: tabiiy relyefga bog'liq emas.
     fn game_on_floor() -> Game {
         let w = Arc::new(World::new(1));
-        for x in -40..40 {
-            for z in -40..40 {
-                for y in 8990..9000 {
-                    w.set_block(x, y, z, STONE);
+        let (f, u0, v0) = (2u8, 30_000_000i64, 30_000_000i64);
+        for du in -60..60 {
+            for dv in -60..60 {
+                for dr in 1..=10 {
+                    w.set_block(&Cell { f, u: u0 + du, v: v0 + dv, r: HIGH - dr }, STONE);
                 }
             }
         }
         let mut g = Game::new(w, None);
         g.resize(2400.0, 1080.0);
-        g.player.pos = [0.5, 9000.0, 0.5];
+        g.player = Player::new(d_mul(dir(f, u0 as f64 + 0.5, v0 as f64 + 0.5), HIGH as f64));
         g.player.pitch = -0.9; // pastga, polga qarab
         g.dirty.clear();
         g
@@ -460,21 +466,17 @@ mod tests {
     fn qo_yish_va_buzish_tugmalari() {
         let mut g = game_on_floor();
         g.update(0.016, true);
-        assert!(g.target.is_some(), "pol ko'rinmayapti");
-        let t = g.target.unwrap();
+        let t = g.target.expect("pol ko'rinmayapti");
         let l = Layout::new(2400.0, 1080.0);
-        // QO'YISH
         g.hotbar[0] = CRYSTAL;
         g.sel = 0;
         g.touch_down(1, l.place.cx, l.place.cy);
-        let above = [t.pos[0] + t.face[0], t.pos[1] + t.face[1], t.pos[2] + t.face[2]];
-        assert_eq!(g.world.block(above[0], above[1], above[2]), CRYSTAL);
+        assert_eq!(g.world.block(&t.place), CRYSTAL);
         assert!(!g.dirty.is_empty());
         g.touch_up(1);
-        // BUZISH: endi nur kristallga uradi
         g.update(0.016, true);
         g.touch_down(2, l.brk.cx, l.brk.cy);
-        assert_eq!(g.world.block(above[0], above[1], above[2]), AIR);
+        assert_eq!(g.world.block(&t.place), AIR);
         g.touch_up(2);
     }
 
@@ -498,24 +500,28 @@ mod tests {
         let mut g = game_on_floor();
         g.player.pitch = 0.0;
         g.update(0.016, true);
-        let z0 = g.player.pos[2];
+        let p0 = g.player.pos;
         g.touch_down(5, 300.0, 800.0);
         g.touch_move(5, 300.0, 800.0 - 150.0);
         for _ in 0..60 {
             g.update(0.016, true);
         }
-        assert!(g.player.pos[2] < z0 - 8.0, "oldinga yurmadi: {} -> {}", z0, g.player.pos[2]);
+        assert!(d_len(d_sub(g.player.pos, p0)) > 8.0, "oldinga yurmadi");
         g.touch_up(5);
         assert!(g.touches.is_empty());
     }
 
     #[test]
-    fn qarash_surish_yaw_ni_ozgartiradi() {
+    fn qarash_surish_yonalishni_ozgartiradi() {
         let mut g = game_on_floor();
-        let yaw = g.player.yaw;
+        let h0 = g.player.heading;
         g.touch_down(7, 1700.0, 400.0);
         g.touch_move(7, 1500.0, 400.0);
-        assert!(g.player.yaw > yaw, "chapga surilsa yaw oshishi kerak");
+        let h1 = g.player.heading;
+        assert!(d_dot(h0, h1) < 0.99, "yo'nalish o'zgarmadi");
+        // chapga surilsa chapga buriladi: (tepa x eski yo'nalish) bo'yicha musbat
+        let left = d_cross(g.player.up(), h0);
+        assert!(d_dot(h1, left) > 0.0);
         g.touch_up(7);
     }
 
@@ -527,7 +533,6 @@ mod tests {
         assert_eq!(g.touches.len(), 2);
         assert!(matches!(g.touches[0].role, Role::Joy { .. }));
         assert_eq!(g.touches[1].role, Role::Look);
-        // uchinchi barmoq chap tomonda: joystik band, shuning uchun qarash (u ham band) — yo'q qilinadi
         g.touch_down(3, 200.0, 700.0);
         assert_eq!(g.touches.len(), 2);
     }
@@ -549,7 +554,6 @@ mod tests {
         let (x, y, w, h) = l.pause_btn(PauseAct::Resume);
         g.touch_down(1, x + w / 2.0, y + h / 2.0);
         assert_eq!(g.mode, Mode::Play);
-        // Blok oynasi
         g.touch_down(1, l.inv.cx, l.inv.cy);
         assert_eq!(g.mode, Mode::Inv);
         let (x, y, w, h) = l.inv_card(3);
@@ -569,6 +573,10 @@ mod tests {
         assert!(g.player.flying);
         g.touch_down(1, l.speed.cx, l.speed.cy);
         assert_eq!(g.player.fly_level, 1);
+        for _ in 0..7 {
+            g.touch_down(1, l.speed.cx, l.speed.cy);
+        }
+        assert_eq!(g.player.fly_level, 0, "tezlik darajalari aylanishi kerak");
         g.touch_down(1, l.fly.cx, l.fly.cy);
         assert!(!g.player.flying);
     }
@@ -577,37 +585,36 @@ mod tests {
     fn o_yinchi_ichiga_blok_qoyilmaydi() {
         let mut g = game_on_floor();
         g.player.pitch = -1.5; // to'g'ri pastga: o'z oyog'i ostiga
-        g.player.pos = [0.5, 9000.0, 0.5];
         g.update(0.016, true);
         g.hotbar[0] = STONE;
         g.sel = 0;
-        let before = g.world.block(0, 9000, 0);
+        let h = g.target.expect("pol");
         g.place_block();
-        assert_eq!(g.world.block(0, 9000, 0), before, "o'yinchi ichiga blok qo'yildi");
+        assert_eq!(g.world.block(&h.place), AIR, "o'yinchi ichiga blok qo'yildi");
     }
 
     #[test]
     fn saqlash_aylanadi() {
         let g = game_on_floor();
         let mut s = g.saved();
-        s.pos = [123.5, 456.0, -789.25];
+        s.pos = d_mul(dir(1, 1.0e7, 2.0e7), SEA_R as f64 + 12.5);
         s.hotbar = [3, 4, 5, 6, 7, 8, 10, 11, 12];
         let bytes = encode_save(&s, b"abc");
         let (s2, e) = decode_save(&bytes).unwrap();
         assert_eq!(s2.pos, s.pos);
+        assert_eq!(s2.heading, s.heading);
         assert_eq!(s2.hotbar, s.hotbar);
         assert_eq!(e, b"abc");
         assert!(decode_save(&bytes[..10]).is_none());
-        assert!(decode_save(b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx").is_none());
+        assert!(decode_save(&[0u8; 120]).is_none());
     }
 
     #[test]
     fn boshlanish_joyi_yer_ustida() {
         let w = Arc::new(World::new(42));
         let g = Game::new(w.clone(), None);
-        let p = g.player.pos;
-        assert!(!g.player.collides(&w, p), "devor ichida tug'ildi");
-        let h = w.gen.height(p[0].floor() as i64, p[2].floor() as i64);
-        assert!(p[1] >= h as f64 + 1.0 - 1e-6);
+        assert!(!g.player.collides(&w, g.player.pos), "devor ichida tug'ildi");
+        let alt = g.player.altitude();
+        assert!(alt > 1.0 && alt < 400.0, "balandlik {alt}");
     }
 }

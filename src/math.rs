@@ -61,6 +61,38 @@ impl V3 {
     }
 }
 
+pub type D3 = [f64; 3];
+
+pub fn d_add(a: D3, b: D3) -> D3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+pub fn d_sub(a: D3, b: D3) -> D3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+pub fn d_mul(a: D3, k: f64) -> D3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+pub fn d_dot(a: D3, b: D3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub fn d_cross(a: D3, b: D3) -> D3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+pub fn d_len(a: D3) -> f64 {
+    d_dot(a, a).sqrt()
+}
+pub fn d_norm(a: D3) -> D3 {
+    let l = d_len(a);
+    if l < 1e-300 {
+        [0.0, 1.0, 0.0]
+    } else {
+        d_mul(a, 1.0 / l)
+    }
+}
+pub fn d_f32(a: D3) -> V3 {
+    v3(a[0] as f32, a[1] as f32, a[2] as f32)
+}
+
 pub type M4 = [f32; 16];
 
 /// Perspektiv proyeksiya (ustun bo'yicha).
@@ -98,6 +130,22 @@ pub fn view_rot(yaw: f32, pitch: f32) -> M4 {
     m[0] = s.x;
     m[4] = s.y;
     m[8] = s.z;
+    m[1] = u.x;
+    m[5] = u.y;
+    m[9] = u.z;
+    m[2] = -f.x;
+    m[6] = -f.y;
+    m[10] = -f.z;
+    m[15] = 1.0;
+    m
+}
+
+/// Ixtiyoriy yo'nalish uchun ko'rinish matritsasi: o'ng, tepa va oldinga birlik vektorlar.
+pub fn view_basis(r: V3, u: V3, f: V3) -> M4 {
+    let mut m = [0.0; 16];
+    m[0] = r.x;
+    m[4] = r.y;
+    m[8] = r.z;
     m[1] = u.x;
     m[5] = u.y;
     m[9] = u.z;
@@ -201,6 +249,19 @@ mod tests {
         let r = mul(&id, &p);
         for i in 0..16 {
             assert!((r[i] - p[i]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn asos_matritsasi_view_rot_bilan_mos() {
+        let (yaw, pitch) = (0.7f32, 0.3f32);
+        let f = forward(yaw, pitch);
+        let r = right(yaw);
+        let u = r.cross(f);
+        let a = view_basis(r, u, f);
+        let b = view_rot(yaw, pitch);
+        for i in 0..16 {
+            assert!((a[i] - b[i]).abs() < 1e-5, "{i}: {} {}", a[i], b[i]);
         }
     }
 }

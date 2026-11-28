@@ -19,11 +19,12 @@ pub struct SkyState {
     pub night: f32,
 }
 
-/// `t` — kun fazasi [0,1): 0 va 0.5 da quyosh gorizontda (0.25 — tush).
-pub fn state(t: f32) -> SkyState {
+/// `t` — kun fazasi [0,1); `up` — o'yinchi turgan joyning "tepa" yo'nalishi (sayyora markazidan tashqariga).
+/// t=0.25 va up=(0,1,0) bo'lsa — tush.
+pub fn state(t: f32, up: V3) -> SkyState {
     let a = t * std::f32::consts::TAU;
     let sun = v3(a.cos() * 0.85, a.sin(), 0.35).norm();
-    let e = sun.y;
+    let e = sun.dot(up);
     let day = smoothstep(-0.08, 0.30, e);
     let set = (1.0 - (e * 3.2).abs()).clamp(0.0, 1.0);
     let top_day = [0.22, 0.52, 0.95];
@@ -72,8 +73,9 @@ mod tests {
 
     #[test]
     fn tush_yorqin_tun_qorongi() {
-        let d = state(0.25);
-        let n = state(0.75);
+        let up = v3(0.0, 1.0, 0.0);
+        let d = state(0.25, up);
+        let n = state(0.75, up);
         let lum = |c: [f32; 3]| c[0] + c[1] + c[2];
         assert!(lum(d.amb) > lum(n.amb) * 1.5);
         assert!(lum(d.top) > lum(n.top) * 5.0);
@@ -85,14 +87,14 @@ mod tests {
 
     #[test]
     fn kechqurun_gorizont_issiq() {
-        let s = state(PHASE_SUNSET + 0.03);
+        let s = state(PHASE_SUNSET + 0.03, v3(0.0, 1.0, 0.0));
         assert!(s.hor[0] > s.hor[2], "kechqurun gorizont qizg'ish: {:?}", s.hor);
     }
 
     #[test]
     fn rangler_oraliqda() {
         for i in 0..200 {
-            let s = state(i as f32 / 200.0);
+            let s = state(i as f32 / 200.0, v3(0.0, 1.0, 0.0));
             for c in s.top.iter().chain(s.hor.iter()).chain(s.amb.iter()).chain(s.light_col.iter()).chain(s.fog.iter()) {
                 assert!((0.0..=1.2).contains(c), "t={} c={}", i, c);
             }

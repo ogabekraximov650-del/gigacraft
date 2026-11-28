@@ -21,16 +21,16 @@ void main(){
 const WORLD_FS: &str = "
 precision mediump float;
 varying vec4 v_col; varying vec3 v_nrm; varying float v_dist; varying float v_emis;
-uniform vec3 u_ldir; uniform vec3 u_lcol; uniform vec3 u_amb; uniform vec3 u_fog;
-uniform float u_fogk; uniform float u_alpha;
+uniform vec3 u_ldir; uniform vec3 u_lcol; uniform vec3 u_amb; uniform vec3 u_fog; uniform vec3 u_up;
+uniform float u_fogk; uniform float u_alpha; uniform float u_fogamt;
 void main(){
   vec3 n = normalize(v_nrm);
   float ndl = max(dot(n, u_ldir), 0.0);
-  vec3 light = u_amb * (0.72 + 0.28 * n.y) * 0.85 + u_lcol * ndl * 0.62;
+  vec3 light = u_amb * (0.72 + 0.28 * dot(n, u_up)) * 0.85 + u_lcol * ndl * 0.62;
   vec3 c = v_col.rgb * light * v_col.a;
   c = mix(c, v_col.rgb * 1.1, v_emis);
   float d = clamp((v_dist * u_fogk - 0.55) / 0.45, 0.0, 1.0);
-  float f = d * d * (3.0 - 2.0 * d);
+  float f = d * d * (3.0 - 2.0 * d) * u_fogamt;
   gl_FragColor = vec4(mix(c, u_fog, f), u_alpha);
 }";
 
@@ -45,25 +45,28 @@ precision highp float;
 precision mediump float;
 #endif
 varying vec2 v_p;
-uniform vec3 u_fwd; uniform vec3 u_right; uniform vec3 u_up; uniform vec2 u_tan;
+uniform vec3 u_fwd; uniform vec3 u_right; uniform vec3 u_camup; uniform vec2 u_tan;
 uniform vec3 u_sun; uniform vec3 u_top; uniform vec3 u_hor; uniform float u_night;
+uniform vec3 u_up; uniform float u_atm; uniform float u_sunel;
 float hash(vec3 p){ p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3)); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 void main(){
-  vec3 d = normalize(u_fwd + u_right * (v_p.x * u_tan.x) + u_up * (v_p.y * u_tan.y));
-  float h = d.y;
+  vec3 d = normalize(u_fwd + u_right * (v_p.x * u_tan.x) + u_camup * (v_p.y * u_tan.y));
+  float h = dot(d, u_up);
   vec3 col = mix(u_hor, u_top, pow(clamp(h, 0.0, 1.0), 0.55));
   if (h < 0.0) col = mix(u_hor, u_hor * 0.6, clamp(-h * 4.0, 0.0, 1.0));
+  col = col * u_atm;
   float sd = max(dot(d, u_sun), 0.0);
-  vec3 glow = mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.9, 0.7), clamp(u_sun.y * 2.0, 0.0, 1.0));
+  vec3 glow = mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.9, 0.7), clamp(u_sunel * 2.0, 0.0, 1.0));
   col += glow * (pow(sd, 6.0) * 0.25 + pow(sd, 64.0) * 0.35);
   col += vec3(1.0, 0.97, 0.88) * smoothstep(0.9985, 0.9990, sd) * 2.0;
   float md = max(dot(d, -u_sun), 0.0);
-  col += vec3(0.85, 0.9, 1.0) * smoothstep(0.9985, 0.9990, md) * u_night * 1.2;
-  if (u_night > 0.01 && h > -0.1) {
+  col += vec3(0.85, 0.9, 1.0) * smoothstep(0.9985, 0.9990, md) * sa * 1.2;
+  float sa = max(u_night, 1.0 - u_atm * 0.85);
+  if (sa > 0.01 && (h > -0.1 || u_atm < 0.9)) {
     vec3 q = d * 90.0; vec3 id = floor(q); float r = hash(id);
     float star = step(0.985, r);
     float tw = smoothstep(0.35, 0.0, length(fract(q) - 0.5));
-    col += vec3(1.0) * star * tw * u_night * (0.5 + 0.5 * hash(id + 7.0));
+    col += vec3(1.0) * star * tw * sa * (0.5 + 0.5 * hash(id + 7.0));
   }
   gl_FragColor = vec4(col, 1.0);
 }";
@@ -133,11 +136,18 @@ impl GpuMesh {
 
 pub struct View {
     pub pos: [f64; 3],
-    pub yaw: f32,
-    pub pitch: f32,
+    /// Kamera asosi: o'ng, tepa, oldinga (birlik vektorlar).
+    pub right: V3,
+    pub up: V3,
+    pub fwd: V3,
+    /// Joyning "tepa" yo'nalishi (sayyora markazidan tashqariga).
+    pub local_up: V3,
+    /// Atmosfera zichligi (1 — yer yuzida, 0 — kosmosda).
+    pub atm: f32,
     pub fov: f32,
     pub w: i32,
     pub h: i32,
+    pub near: f32,
     pub far: f32,
 }
 
@@ -157,6 +167,8 @@ struct WorldU {
     fog: i32,
     fogk: i32,
     alpha: i32,
+    up: i32,
+    fogamt: i32,
 }
 
 pub struct Renderer {
@@ -164,7 +176,7 @@ pub struct Renderer {
     sky_p: u32,
     hud_p: u32,
     wu: WorldU,
-    sky_u: [i32; 9],
+    sky_u: [i32; 12],
     hud_scr: i32,
     hud_tex_u: i32,
     idx: u32,
@@ -198,9 +210,11 @@ impl Renderer {
             fog: uniform(world_p, "u_fog"),
             fogk: uniform(world_p, "u_fogk"),
             alpha: uniform(world_p, "u_alpha"),
+            up: uniform(world_p, "u_up"),
+            fogamt: uniform(world_p, "u_fogamt"),
         };
-        let names = ["u_fwd", "u_right", "u_up", "u_tan", "u_sun", "u_top", "u_hor", "u_night", "u_unused"];
-        let mut sky_u = [0i32; 9];
+        let names = ["u_fwd", "u_right", "u_camup", "u_tan", "u_sun", "u_top", "u_hor", "u_night", "u_up", "u_atm", "u_sunel", "u_unused"];
+        let mut sky_u = [0i32; 12];
         for (i, n) in names.iter().enumerate() {
             sky_u[i] = uniform(sky_p, n);
         }
@@ -263,9 +277,7 @@ impl Renderer {
     }
 
     fn draw_sky(&self, v: &View, sky: &SkyState) {
-        let f = forward(v.yaw, v.pitch);
-        let r = right(v.yaw);
-        let u = r.cross(f);
+        let (f, r, u) = (v.fwd, v.right, v.up);
         let ty = (v.fov * 0.5).tan();
         let tx = ty * v.w as f32 / v.h as f32;
         unsafe {
@@ -278,6 +290,9 @@ impl Renderer {
             glUniform3f(self.sky_u[5], sky.top[0], sky.top[1], sky.top[2]);
             glUniform3f(self.sky_u[6], sky.hor[0], sky.hor[1], sky.hor[2]);
             glUniform1f(self.sky_u[7], sky.night);
+            glUniform3f(self.sky_u[8], v.local_up.x, v.local_up.y, v.local_up.z);
+            glUniform1f(self.sky_u[9], v.atm);
+            glUniform1f(self.sky_u[10], sky.sun.dot(v.local_up));
             glBindBuffer(ARRAY_BUFFER, self.sky_vbo);
             glEnableVertexAttribArray(0);
             glDisableVertexAttribArray(1);
@@ -294,7 +309,7 @@ impl Renderer {
         sky: &SkyState,
         fog_dist: f32,
         meshes: &[&GpuMesh],
-        highlight: Option<[i64; 3]>,
+        highlight: Option<&(D3, Vec<Vertex>)>,
     ) -> Stats {
         let mut st = Stats::default();
         unsafe {
@@ -306,8 +321,8 @@ impl Renderer {
             glDisable(CULL_FACE);
         }
         self.draw_sky(v, sky);
-        let proj = perspective(v.fov, v.w as f32 / v.h as f32, 0.4, v.far);
-        let vp = mul(&proj, &view_rot(v.yaw, v.pitch));
+        let proj = perspective(v.fov, v.w as f32 / v.h as f32, v.near, v.far);
+        let vp = mul(&proj, &view_basis(v.right, v.up, v.fwd));
         let fr = frustum(&vp);
         unsafe {
             glEnable(DEPTH_TEST);
@@ -321,6 +336,8 @@ impl Renderer {
             glUniform3f(self.wu.fog, sky.fog[0], sky.fog[1], sky.fog[2]);
             glUniform1f(self.wu.fogk, 1.0 / fog_dist.max(1.0));
             glUniform1f(self.wu.alpha, 1.0);
+            glUniform3f(self.wu.up, v.local_up.x, v.local_up.y, v.local_up.z);
+            glUniform1f(self.wu.fogamt, v.atm);
             glBindBuffer(ELEMENT_ARRAY_BUFFER, self.idx);
         }
         let mut vis: Vec<(&GpuMesh, [f32; 3])> = Vec::with_capacity(meshes.len());
@@ -365,19 +382,18 @@ impl Renderer {
             }
         }
         // Tanlangan blok: yengil oq qoplama
-        if let Some(p) = highlight {
+        if let Some((origin, verts)) = highlight {
             let o = [
-                (p[0] as f64 - v.pos[0]) as f32,
-                (p[1] as f64 - v.pos[1]) as f32,
-                (p[2] as f64 - v.pos[2]) as f32,
+                (origin[0] - v.pos[0]) as f32,
+                (origin[1] - v.pos[1]) as f32,
+                (origin[2] - v.pos[2]) as f32,
             ];
-            let verts = highlight_quads();
             unsafe {
                 glBindBuffer(ARRAY_BUFFER, self.dyn_vbo);
                 glUniform1f(self.wu.alpha, 0.30);
                 glUniform3f(self.wu.off, o[0], o[1], o[2]);
             }
-            buffer_data(ARRAY_BUFFER, &verts, DYNAMIC_DRAW);
+            buffer_data(ARRAY_BUFFER, verts, DYNAMIC_DRAW);
             self.set_world_attribs(self.dyn_vbo);
             unsafe { glDrawElements(TRIANGLES, 36, UNSIGNED_SHORT, std::ptr::null()) };
         }
@@ -431,44 +447,5 @@ impl Renderer {
             out[y * row..(y + 1) * row].copy_from_slice(&px[(h as usize - 1 - y) * row..(h as usize - y) * row]);
         }
         out
-    }
-}
-
-/// Birlik kub (0..1) yuzlari, biroz kattalashtirilgan; 36 ta indeks bilan chiziladi (shared indeks buferi: 6 to'rtburchak).
-fn highlight_quads() -> Vec<Vertex> {
-    let e = 0.012f32;
-    let (lo, hi) = (-e, 1.0 + e);
-    let mut v = Vec::new();
-    for axis in 0..3usize {
-        for s in [0.0f32, 1.0] {
-            let (ua, va) = ((axis + 1) % 3, (axis + 2) % 3);
-            for (cu, cv) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
-                let mut p = [0.0f32; 3];
-                p[axis] = if s > 0.5 { hi } else { lo };
-                p[ua] = if cu == 1 { hi } else { lo };
-                p[va] = if cv == 1 { hi } else { lo };
-                v.push(Vertex {
-                    p,
-                    c: [255, 255, 255, 255],
-                    n: [0, 127, 0, 127],
-                });
-            }
-        }
-    }
-    v
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn belgilash_quti_olti_yuz() {
-        let v = highlight_quads();
-        assert_eq!(v.len(), 24);
-        for q in v.chunks(4) {
-            let axis_const = (0..3).filter(|&a| q.iter().all(|x| (x.p[a] - q[0].p[a]).abs() < 1e-6)).count();
-            assert_eq!(axis_const, 1);
-        }
     }
 }

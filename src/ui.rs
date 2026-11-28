@@ -301,8 +301,8 @@ pub fn draw(h: &mut Hud, l: &Layout, u: &UiState) {
         h.tri([(dx, dy + r * 0.55), (dx - r * 0.5, dy - r * 0.05), (dx + r * 0.5, dy - r * 0.05)], WHITE);
         h.rect(dx - r * 0.2, dy - r * 0.5, r * 0.4, r * 0.5, WHITE);
         plate(h, l.speed, rgba(0, 0, 0, 160), rgba(255, 255, 255, 200), is_down(Btn::Speed));
-        let mult = ["1X", "3X", "10X", "30X"][u.fly_level.min(3)];
-        h.text_c(l.speed.cx, l.speed.cy, 36.0 * s, mult, WHITE);
+        let mult = crate::player::FLY_LABELS[u.fly_level.min(crate::player::FLY_LABELS.len() - 1)];
+        h.text_c(l.speed.cx, l.speed.cy, 30.0 * s, mult, WHITE);
     }
     plate(h, l.brk, WHITE, WHITE, is_down(Btn::Break));
     let (bx, by) = (l.brk.cx, l.brk.cy);

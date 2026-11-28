@@ -54,6 +54,35 @@ pub fn fbm2(seed: u32, x: f64, z: f64, oct: u32) -> f32 {
     sum / norm
 }
 
+/// Silliq 3D qiymat shovqini, natija [0,1].
+pub fn vnoise3(seed: u32, x: f64, y: f64, z: f64) -> f32 {
+    let (xf, yf, zf) = (x.floor(), y.floor(), z.floor());
+    let (fx, fy, fz) = (fade((x - xf) as f32), fade((y - yf) as f32), fade((z - zf) as f32));
+    let (ix, iy, iz) = (xf as i64, yf as i64, zf as i64);
+    let h = |dx: i64, dy: i64, dz: i64| unit(hash3(seed, ix + dx, iy + dy, iz + dz));
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = l(h(0, 0, 0), h(1, 0, 0), fx);
+    let x10 = l(h(0, 1, 0), h(1, 1, 0), fx);
+    let x01 = l(h(0, 0, 1), h(1, 0, 1), fx);
+    let x11 = l(h(0, 1, 1), h(1, 1, 1), fx);
+    l(l(x00, x10, fy), l(x01, x11, fy), fz)
+}
+
+/// Fraktal 3D shovqin, natija taxminan [0,1]. Koordinatalar "to'lqin uzunligi" birligida beriladi.
+pub fn fbm3(seed: u32, x: f64, y: f64, z: f64, oct: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut amp = 0.5;
+    let mut norm = 0.0;
+    let mut f = 1.0;
+    for o in 0..oct {
+        sum += amp * vnoise3(seed.wrapping_add(o * 7919), x * f, y * f, z * f);
+        norm += amp;
+        amp *= 0.5;
+        f *= 2.0;
+    }
+    sum / norm
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +111,18 @@ mod tests {
         let b = fbm2(9, 8.0e9 + 0.001, -7.0e9, 4);
         assert!((0.0..=1.0).contains(&a));
         assert!((a - b).abs() < 0.01);
+    }
+
+    #[test]
+    fn shovqin_3d_oraliqda_va_silliq() {
+        let mut prev = vnoise3(3, 0.0, 0.3, 0.7);
+        for i in 1..2000 {
+            let v = vnoise3(3, i as f64 * 0.01, 0.3, 0.7);
+            assert!((0.0..=1.0).contains(&v));
+            assert!((v - prev).abs() < 0.06, "{prev} -> {v}");
+            prev = v;
+        }
+        let a = fbm3(9, 4.0e7, -3.0e7, 1.0e7, 4);
+        assert!((0.0..=1.0).contains(&a));
     }
 }

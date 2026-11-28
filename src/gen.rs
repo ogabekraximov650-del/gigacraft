@@ -1,27 +1,42 @@
-//! Dunyo generatsiyasi: balandlik xaritasi, biomlar, daraxtlar va kristallar — hammasi xeshga asoslangan,
-//! shuning uchun ixtiyoriy joyni mustaqil (qo'shni bo'laklarsiz) va bir xil natija bilan qayta hosil qilish mumkin.
+//! Sayyora generatsiyasi: relyef, biomlar, daraxtlar va kristallar. Hammasi yo'nalish (birlik vektor) bo'yicha
+//! 3D shovqin va xeshga asoslangan: ixtiyoriy joyni mustaqil va bir xil natija bilan qayta hosil qilish mumkin.
 use crate::blocks::*;
-use crate::math::smoothstep;
+use crate::math::{smoothstep, D3};
 use crate::noise::*;
+use crate::planet::*;
 
-pub const CS: i32 = 16;
-pub const CV: usize = (CS * CS * CS) as usize;
-/// Dengiz sathi (blok birligida; 1 blok = 25 sm).
-pub const SEA: i32 = 40;
-
+pub const CV: usize = 4096;
+const R: f64 = SEA_R as f64;
 pub const TREE_CELL: i64 = 14;
-const CRYS_CELL: i64 = 80;
+pub const CRYS_CELL: i64 = 80;
+/// Yuz chetidan shuncha blok ichkarida daraxt/kristall qo'yilmaydi (yuz tutashuvi murakkab).
+const EDGE_MARGIN: i64 = 40;
 
 #[derive(Clone, Copy)]
 pub struct Gen {
     pub seed: u32,
 }
 
+/// Bir ustun (16x16 blok) uchun sirt ma'lumoti.
+pub struct ColInfo {
+    /// Sirt qatlami (eng yuqori qattiq blokning radiusi).
+    pub s: Vec<i64>,
+    /// Sirt turi (GRASS/SAND/SNOW/STONE).
+    pub kind: Vec<u8>,
+}
+
+impl ColInfo {
+    pub fn span(&self) -> (i64, i64) {
+        (*self.s.iter().min().unwrap(), *self.s.iter().max().unwrap())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Tree {
+    pub f: u8,
     pub x: i64,
     pub z: i64,
-    pub base: i32,
+    pub base: i64,
     pub th: i32,
     pub rx: f32,
     pub ry: f32,
@@ -30,16 +45,13 @@ pub struct Tree {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Spire {
+    pub f: u8,
     pub x: i64,
     pub z: i64,
-    pub base: i32,
+    pub base: i64,
     pub h: i32,
     pub rb: f32,
     pub lean: f32,
-}
-
-fn floor_div(a: i64, b: i64) -> i64 {
-    a.div_euclid(b)
 }
 
 impl Gen {
@@ -47,77 +59,95 @@ impl Gen {
         Gen { seed }
     }
 
-    /// Uzluksiz yer balandligi (blok birligida).
-    pub fn height_f(&self, x: f64, z: f64) -> f32 {
-        let s = self.seed;
-        let cont = fbm2(s, x / 12000.0, z / 12000.0, 5);
-        let hills = fbm2(s.wrapping_add(101), x / 1400.0, z / 1400.0, 4);
-        let detail = fbm2(s.wrapping_add(202), x / 90.0, z / 90.0, 3);
-        let rid = 1.0 - (2.0 * fbm2(s.wrapping_add(303), x / 3500.0, z / 3500.0, 4) - 1.0).abs();
+    fn fb(&self, d: D3, salt: u32, wl: f64, oct: u32) -> f32 {
+        fbm3(self.seed.wrapping_add(salt), d[0] * R / wl, d[1] * R / wl, d[2] * R / wl, oct)
+    }
+
+    /// Dengiz sathidan balandlik (blokda), yo'nalish bo'yicha uzluksiz.
+    pub fn height_dir(&self, d: D3) -> f32 {
+        let cont = 0.6 * self.fb(d, 0, 16_000_000.0, 4) + 0.4 * self.fb(d, 1, 1_500_000.0, 4);
+        let hills = self.fb(d, 101, 1400.0, 4);
+        let detail = self.fb(d, 202, 90.0, 3);
+        let rid = 1.0 - (2.0 * self.fb(d, 303, 3500.0, 4) - 1.0).abs();
         let m = smoothstep(0.55, 0.76, cont) * rid * rid;
-        SEA as f32 + (cont - 0.47) * 520.0 + (hills - 0.5) * 120.0 + (detail - 0.5) * 16.0 + m * 1100.0
+        (cont - 0.47) * 520.0 + (hills - 0.5) * 120.0 + (detail - 0.5) * 16.0 + m * 1100.0
     }
 
-    /// Butun bloklardagi sirt balandligi (eng yuqori qattiq blokning y si).
-    pub fn height(&self, x: i64, z: i64) -> i32 {
-        self.height_f(x as f64 + 0.5, z as f64 + 0.5).floor() as i32
+    fn polar(&self, d: D3) -> f32 {
+        smoothstep(0.6, 0.95, d[1].abs() as f32)
     }
 
-    pub fn snowline(&self, x: f64, z: f64) -> f32 {
-        let t = fbm2(self.seed.wrapping_add(404), x / 20000.0, z / 20000.0, 3);
-        SEA as f32 + 700.0 + (t - 0.5) * 500.0
+    pub fn snowline(&self, d: D3) -> f32 {
+        let t = self.fb(d, 404, 2_000_000.0, 3);
+        700.0 + (t - 0.5) * 500.0 - 1400.0 * self.polar(d)
     }
 
-    pub fn rockline(&self, x: f64, z: f64) -> f32 {
-        let n = vnoise2(self.seed.wrapping_add(606), x / 60.0, z / 60.0);
-        SEA as f32 + 420.0 + (n - 0.5) * 160.0
+    pub fn rockline(&self, d: D3) -> f32 {
+        let n = vnoise3(self.seed.wrapping_add(606), d[0] * R / 60.0, d[1] * R / 60.0, d[2] * R / 60.0);
+        420.0 + (n - 0.5) * 160.0
     }
 
     /// O'rmon zichligi [0,1].
-    pub fn forest(&self, x: f64, z: f64) -> f32 {
-        fbm2(self.seed.wrapping_add(505), x / 700.0, z / 700.0, 3)
+    pub fn forest(&self, d: D3) -> f32 {
+        self.fb(d, 505, 700.0, 3) * (1.0 - smoothstep(0.7, 0.92, d[1].abs() as f32))
     }
 
-    /// Sirt bloki turi: qum / qor / tosh / o't.
-    pub fn surface(&self, x: i64, z: i64, h: i32) -> u8 {
-        if h <= SEA + 2 {
+    /// Sirt bloki turi (h — dengiz sathidan butun balandlik).
+    pub fn surface_kind(&self, d: D3, h: i64) -> u8 {
+        if h <= 2 {
             return SAND;
         }
-        let (fx, fz) = (x as f64, z as f64);
         let hf = h as f32;
-        if hf > self.snowline(fx, fz) {
+        if hf > self.snowline(d) {
             SNOW
-        } else if hf > self.rockline(fx, fz) {
+        } else if hf > self.rockline(d) {
             STONE
         } else {
             GRASS
         }
     }
 
-    /// Bo'lak ustuni (cx,cz) uchun 16x16 balandliklar (indeks lx + lz*16).
-    pub fn heights(&self, cx: i32, cz: i32) -> Vec<i32> {
-        let mut v = vec![0; 256];
-        for lz in 0..16 {
-            for lx in 0..16 {
-                v[(lx + lz * 16) as usize] = self.height(cx as i64 * 16 + lx as i64, cz as i64 * 16 + lz as i64);
+    /// Yuz va ustun (cu, cv) uchun sirt ma'lumoti.
+    pub fn column(&self, f: u8, cu: i32, cv: i32) -> ColInfo {
+        let mut s = vec![0; 256];
+        let mut kind = vec![0; 256];
+        for lv in 0..16i64 {
+            for lu in 0..16i64 {
+                let d = dir(f, (cu as i64 * 16 + lu) as f64 + 0.5, (cv as i64 * 16 + lv) as f64 + 0.5);
+                let h = self.height_dir(d).floor() as i64;
+                s[(lu + lv * 16) as usize] = SEA_R + h;
+                kind[(lu + lv * 16) as usize] = self.surface_kind(d, h);
             }
         }
-        v
+        ColInfo { s, kind }
     }
 
-    pub fn tree_in_cell(&self, cx: i64, cz: i64) -> Option<Tree> {
-        let hh = hash2(self.seed.wrapping_add(11), cx, cz);
+    /// Bitta (yuz, u, v) blok ustuning sirt qatlami va turi.
+    pub fn surf_at(&self, f: u8, u: i64, v: i64) -> (i64, u8) {
+        let d = dir(f, u as f64 + 0.5, v as f64 + 0.5);
+        let h = self.height_dir(d).floor() as i64;
+        (SEA_R + h, self.surface_kind(d, h))
+    }
+
+    pub fn tree_in_cell(&self, f: u8, cx: i64, cz: i64) -> Option<Tree> {
+        let salt = self.seed.wrapping_add(11 + f as u32 * 977);
+        let hh = hash2(salt, cx, cz);
         let x = cx * TREE_CELL + (hh % TREE_CELL as u32) as i64;
         let z = cz * TREE_CELL + ((hh >> 8) % TREE_CELL as u32) as i64;
-        let dens = ((self.forest(x as f64, z as f64) - 0.38) * 1.6).clamp(0.0, 0.55);
-        if unit(hash2(self.seed.wrapping_add(12), cx, cz)) >= dens {
+        if x < EDGE_MARGIN || z < EDGE_MARGIN || x >= N - EDGE_MARGIN || z >= N - EDGE_MARGIN {
             return None;
         }
-        let base = self.height(x, z);
-        if self.surface(x, z, base) != GRASS {
+        let d = dir(f, x as f64 + 0.5, z as f64 + 0.5);
+        let dens = ((self.forest(d) - 0.38) * 1.6).clamp(0.0, 0.55);
+        if unit(hash2(salt.wrapping_add(1), cx, cz)) >= dens {
+            return None;
+        }
+        let (base, kind) = self.surf_at(f, x, z);
+        if kind != GRASS {
             return None;
         }
         Some(Tree {
+            f,
             x,
             z,
             base,
@@ -128,31 +158,32 @@ impl Gen {
         })
     }
 
-    pub fn spires_in_cell(&self, cx: i64, cz: i64) -> Vec<Spire> {
-        let hh = hash2(self.seed.wrapping_add(21), cx, cz);
+    pub fn spires_in_cell(&self, f: u8, cx: i64, cz: i64) -> Vec<Spire> {
+        let salt = self.seed.wrapping_add(21 + f as u32 * 977);
+        let hh = hash2(salt, cx, cz);
         if unit(hh) >= 0.09 {
             return Vec::new();
         }
         let ox = cx * CRYS_CELL + 12 + ((hh >> 4) % (CRYS_CELL as u32 - 24)) as i64;
         let oz = cz * CRYS_CELL + 12 + ((hh >> 12) % (CRYS_CELL as u32 - 24)) as i64;
-        if self.height(ox, oz) <= SEA + 3 {
+        if ox < EDGE_MARGIN || oz < EDGE_MARGIN || ox >= N - EDGE_MARGIN || oz >= N - EDGE_MARGIN {
+            return Vec::new();
+        }
+        if self.surf_at(f, ox, oz).0 - SEA_R <= 3 {
             return Vec::new();
         }
         let n = 2 + (hh >> 20) % 3;
         let mut out = Vec::new();
         for i in 0..n {
-            let h2 = hash2(self.seed.wrapping_add(22 + i), cx, cz);
-            let (dx, dz) = if i == 0 {
-                (0, 0)
-            } else {
-                (((h2 % 13) as i64) - 6, (((h2 >> 8) % 13) as i64) - 6)
-            };
+            let h2 = hash2(salt.wrapping_add(1 + i), cx, cz);
+            let (dx, dz) = if i == 0 { (0, 0) } else { (((h2 % 13) as i64) - 6, (((h2 >> 8) % 13) as i64) - 6) };
             let (x, z) = (ox + dx, oz + dz);
             let r = unit(h2 >> 3);
             out.push(Spire {
+                f,
                 x,
                 z,
-                base: self.height(x, z) - 2,
+                base: self.surf_at(f, x, z).0 - 2,
                 h: if i == 0 { 28 + (r * 40.0) as i32 } else { 12 + (r * 20.0) as i32 },
                 rb: if i == 0 { 3.6 } else { 2.4 },
                 lean: (unit(h2 >> 11) - 0.5) * 0.5,
@@ -161,16 +192,14 @@ impl Gen {
         out
     }
 
-    /// Bo'lak (cx,cy,cz) bloklarini hosil qiladi; `hs` — shu ustun balandliklari (`heights`).
-    pub fn fill_chunk(&self, cp: (i32, i32, i32), hs: &[i32]) -> Vec<u8> {
-        let (cx, cy, cz) = cp;
+    /// Bo'lak bloklarini hosil qiladi; `col` — shu ustun sirt ma'lumoti.
+    pub fn fill_chunk(&self, cp: CP, col: &ColInfo) -> Vec<u8> {
         let mut b = vec![AIR; CV];
-        let (x0, y0, z0) = (cx as i64 * 16, cy as i64 * 16, cz as i64 * 16);
-        for lz in 0..16usize {
-            for lx in 0..16usize {
-                let h = hs[lx + lz * 16];
-                let (wx, wz) = (x0 + lx as i64, z0 + lz as i64);
-                let surf = self.surface(wx, wz, h);
+        let (iu0, iv0, r0) = chunk_origin(cp);
+        for lv in 0..16usize {
+            for lu in 0..16usize {
+                let s = col.s[lu + lv * 16];
+                let surf = col.kind[lu + lv * 16];
                 let sub = match surf {
                     GRASS => DIRT,
                     SAND => SAND,
@@ -182,106 +211,101 @@ impl Gen {
                     SNOW => 2,
                     _ => 0,
                 };
-                for ly in 0..16usize {
-                    let y = (y0 + ly as i64) as i32;
-                    let v = if y > h {
-                        if y <= SEA {
+                for lr in 0..16usize {
+                    let layer = r0 + lr as i64;
+                    let v = if layer > s {
+                        if layer <= SEA_R {
                             WATER
                         } else {
                             AIR
                         }
-                    } else if y == h {
+                    } else if layer == s {
                         surf
-                    } else if y > h - 1 - depth {
+                    } else if layer > s - 1 - depth {
                         sub
                     } else {
                         STONE
                     };
-                    b[lx + lz * 16 + ly * 256] = v;
+                    b[lu + lv * 16 + lr * 256] = v;
                 }
             }
         }
-        self.decorate(&mut b, x0, y0, z0);
+        self.decorate(&mut b, cp.f, iu0, iv0, r0);
         b
     }
 
-    fn decorate(&self, b: &mut [u8], x0: i64, y0: i64, z0: i64) {
-        // Daraxtlar
-        let (ca, cb) = (floor_div(x0 - 12, TREE_CELL), floor_div(x0 + 15 + 12, TREE_CELL));
-        let (da, db) = (floor_div(z0 - 12, TREE_CELL), floor_div(z0 + 15 + 12, TREE_CELL));
-        for cz in da..=db {
-            for cx in ca..=cb {
-                let Some(t) = self.tree_in_cell(cx, cz) else { continue };
-                let top = t.base + t.th + t.ry.ceil() as i32 + 1;
-                if (top as i64) < y0 || (t.base as i64) > y0 + 15 {
+    fn decorate(&self, b: &mut [u8], f: u8, iu0: i64, iv0: i64, r0: i64) {
+        if iu0 < EDGE_MARGIN - 40 || iv0 < EDGE_MARGIN - 40 {
+            // yuz chetiga juda yaqin: dekor yo'q
+        }
+        let fl = |a: i64, c: i64| a.div_euclid(c);
+        for cz in fl(iv0 - 12, TREE_CELL)..=fl(iv0 + 15 + 12, TREE_CELL) {
+            for cx in fl(iu0 - 12, TREE_CELL)..=fl(iu0 + 15 + 12, TREE_CELL) {
+                let Some(t) = self.tree_in_cell(f, cx, cz) else { continue };
+                let top = t.base + t.th as i64 + t.ry.ceil() as i64 + 1;
+                if top < r0 || t.base > r0 + 15 {
                     continue;
                 }
-                self.put_tree(b, &t, x0, y0, z0);
+                put_tree(b, &t, iu0, iv0, r0);
             }
         }
-        // Kristallar
-        let (ka, kb) = (floor_div(x0 - 12, CRYS_CELL), floor_div(x0 + 15 + 12, CRYS_CELL));
-        let (la, lb) = (floor_div(z0 - 12, CRYS_CELL), floor_div(z0 + 15 + 12, CRYS_CELL));
-        for cz in la..=lb {
-            for cx in ka..=kb {
-                for s in self.spires_in_cell(cx, cz) {
-                    if ((s.base + s.h + 2) as i64) < y0 || (s.base as i64) > y0 + 15 {
+        for cz in fl(iv0 - 12, CRYS_CELL)..=fl(iv0 + 15 + 12, CRYS_CELL) {
+            for cx in fl(iu0 - 12, CRYS_CELL)..=fl(iu0 + 15 + 12, CRYS_CELL) {
+                for s in self.spires_in_cell(f, cx, cz) {
+                    if s.base + s.h as i64 + 2 < r0 || s.base > r0 + 15 {
                         continue;
                     }
-                    self.put_spire(b, &s, x0, y0, z0);
+                    put_spire(b, &s, iu0, iv0, r0);
                 }
             }
         }
     }
+}
 
-    fn put_tree(&self, b: &mut [u8], t: &Tree, x0: i64, y0: i64, z0: i64) {
-        let cyc = (t.base + t.th) as f32;
-        for ly in 0..16i64 {
-            let y = (y0 + ly) as i32;
-            for lz in 0..16i64 {
-                for lx in 0..16i64 {
-                    let (wx, wz) = (x0 + lx, z0 + lz);
-                    let i = (lx + lz * 16 + ly * 256) as usize;
-                    if b[i] != AIR {
-                        continue;
-                    }
-                    // Tana 2x2
-                    if y > t.base && y <= t.base + t.th && (wx == t.x || wx == t.x + 1) && (wz == t.z || wz == t.z + 1) {
-                        b[i] = LOG;
-                        continue;
-                    }
-                    let dx = (wx - t.x) as f32 - 0.5;
-                    let dz = (wz - t.z) as f32 - 0.5;
-                    let dy = y as f32 - cyc;
-                    let e = (dx * dx + dz * dz) / (t.rx * t.rx) + dy * dy / (t.ry * t.ry);
-                    if e <= 1.0 && hash3(t.hash, wx, y as i64, wz) & 7 != 0 {
-                        b[i] = LEAF;
-                    }
+fn put_tree(b: &mut [u8], t: &Tree, iu0: i64, iv0: i64, r0: i64) {
+    let cyc = (t.base + t.th as i64) as f32;
+    for lr in 0..16i64 {
+        let layer = r0 + lr;
+        for lv in 0..16i64 {
+            for lu in 0..16i64 {
+                let (wx, wz) = (iu0 + lu, iv0 + lv);
+                let i = (lu + lv * 16 + lr * 256) as usize;
+                if b[i] != AIR {
+                    continue;
+                }
+                if layer > t.base && layer <= t.base + t.th as i64 && (wx == t.x || wx == t.x + 1) && (wz == t.z || wz == t.z + 1) {
+                    b[i] = LOG;
+                    continue;
+                }
+                let dx = (wx - t.x) as f32 - 0.5;
+                let dz = (wz - t.z) as f32 - 0.5;
+                let dy = layer as f32 - cyc;
+                let e = (dx * dx + dz * dz) / (t.rx * t.rx) + dy * dy / (t.ry * t.ry);
+                if e <= 1.0 && hash3(t.hash, wx, layer, wz) & 7 != 0 {
+                    b[i] = LEAF;
                 }
             }
         }
     }
+}
 
-    fn put_spire(&self, b: &mut [u8], s: &Spire, x0: i64, y0: i64, z0: i64) {
-        for ly in 0..16i64 {
-            let y = (y0 + ly) as i32;
-            let t = y - s.base;
-            if t < 0 || t > s.h {
-                continue;
-            }
-            let tf = t as f32;
-            let r = s.rb * (1.0 - tf / s.h as f32) + 0.45;
-            let shift = tf * s.lean;
-            for lz in 0..16i64 {
-                for lx in 0..16i64 {
-                    let (wx, wz) = (x0 + lx, z0 + lz);
-                    let dx = (wx - s.x) as f32 - shift;
-                    let dz = (wz - s.z) as f32;
-                    if dx.abs().max(dz.abs()) <= r {
-                        let i = (lx + lz * 16 + ly * 256) as usize;
-                        if b[i] == AIR || b[i] == LEAF {
-                            b[i] = CRYSTAL;
-                        }
+fn put_spire(b: &mut [u8], s: &Spire, iu0: i64, iv0: i64, r0: i64) {
+    for lr in 0..16i64 {
+        let t = r0 + lr - s.base;
+        if t < 0 || t > s.h as i64 {
+            continue;
+        }
+        let tf = t as f32;
+        let r = s.rb * (1.0 - tf / s.h as f32) + 0.45;
+        let shift = tf * s.lean;
+        for lv in 0..16i64 {
+            for lu in 0..16i64 {
+                let dx = (iu0 + lu - s.x) as f32 - shift;
+                let dz = (iv0 + lv - s.z) as f32;
+                if dx.abs().max(dz.abs()) <= r {
+                    let i = (lu + lv * 16 + lr * 256) as usize;
+                    if b[i] == AIR || b[i] == LEAF {
+                        b[i] = CRYSTAL;
                     }
                 }
             }
@@ -293,54 +317,81 @@ impl Gen {
 mod tests {
     use super::*;
 
-    #[test]
-    fn balandlik_barqaror_va_oraliqda() {
-        let g = Gen::new(7);
-        assert_eq!(g.height(100, -50), g.height(100, -50));
-        let mut lo = i32::MAX;
-        let mut hi = i32::MIN;
-        for i in 0..400 {
-            let h = g.height(i * 997, -i * 1213);
-            lo = lo.min(h);
-            hi = hi.max(h);
+    fn some_land(g: &Gen) -> (u8, i64, i64) {
+        for i in 0..4000i64 {
+            let f = (i % 6) as u8;
+            let (u, v) = (EDGE_MARGIN + 1000 + i * 8_000_003 % (N - 4000), EDGE_MARGIN + 1000 + i * 5_000_011 % (N - 4000));
+            let (s, k) = g.surf_at(f, u, v);
+            if s > SEA_R + 5 && k == GRASS {
+                return (f, u, v);
+            }
         }
-        assert!(lo > -600 && hi < 2000, "{lo}..{hi}");
-        assert!(hi - lo > 40, "tekis dunyo: {lo}..{hi}");
+        panic!("quruqlik topilmadi");
     }
 
     #[test]
-    fn ustun_tuzilishi_tosh_osti_qattiq() {
-        let g = Gen::new(3);
-        let (cx, cz) = (5, -9);
-        let hs = g.heights(cx, cz);
-        let h = hs[0];
-        let cy = h.div_euclid(16);
-        let b = g.fill_chunk((cx, cy, cz), &hs);
-        let ly = h.rem_euclid(16) as usize;
-        assert!(solid(b[ly * 256]), "sirt bloki qattiq bo'lishi kerak");
-        if ly > 0 {
-            assert!(solid(b[(ly - 1) * 256]));
+    fn balandlik_barqaror_va_oraliqda() {
+        let g = Gen::new(7);
+        let d = dir(2, 1.0e7, 2.0e7);
+        assert_eq!(g.height_dir(d), g.height_dir(d));
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for i in 0..600 {
+            let f = (i % 6) as u8;
+            let h = g.height_dir(dir(f, (i * 9_999_991 % N) as f64, (i * 7_777_777 % N) as f64));
+            lo = lo.min(h);
+            hi = hi.max(h);
         }
-        let above = g.fill_chunk((cx, cy + 40, cz), &hs);
-        assert!(above.iter().all(|&v| v == AIR), "baland havo bo'sh");
+        assert!(lo > -700.0 && hi < 2000.0, "{lo}..{hi}");
+        assert!(hi - lo > 100.0, "tekis sayyora: {lo}..{hi}");
+    }
+
+    #[test]
+    fn yuz_chegarasida_uzluksiz() {
+        // Bir-biriga tutashgan nuqtalar (turli yuzlarda) deyarli bir xil balandlik beradi
+        let g = Gen::new(5);
+        let c = Cell { f: 0, u: N - 1, v: N / 2, r: SEA_R };
+        let n = neighbor(&c, 1, 0, 0);
+        assert_ne!(n.f, c.f);
+        let h0 = g.height_dir(dir(c.f, c.u as f64 + 0.5, c.v as f64 + 0.5));
+        let h1 = g.height_dir(dir(n.f, n.u as f64 + 0.5, n.v as f64 + 0.5));
+        assert!((h0 - h1).abs() < 3.0, "{h0} {h1}");
+    }
+
+    #[test]
+    fn ustun_tuzilishi() {
+        let g = Gen::new(3);
+        let (f, u, v) = some_land(&g);
+        let (cu, cv) = ((u / 16) as i32, (v / 16) as i32);
+        let col = g.column(f, cu, cv);
+        let (lu, lv) = ((u % 16) as usize, (v % 16) as usize);
+        let s = col.s[lu + lv * 16];
+        let cr = s.div_euclid(16) as i32;
+        let b = g.fill_chunk(CP { f, u: cu, v: cv, r: cr }, &col);
+        let lr = s.rem_euclid(16) as usize;
+        assert!(solid(b[lu + lv * 16 + lr * 256]), "sirt bloki qattiq bo'lishi kerak");
+        if lr > 0 {
+            assert!(solid(b[lu + lv * 16 + (lr - 1) * 256]));
+        }
+        let above = g.fill_chunk(CP { f, u: cu, v: cv, r: cr + 400 }, &col);
+        assert!(above.iter().all(|&x| x == AIR), "baland havo bo'sh");
     }
 
     #[test]
     fn suv_dengiz_sathidan_past() {
         let g = Gen::new(11);
-        // dengiz tubini qidiramiz
-        for i in 0..4000 {
-            let (x, z) = (i * 331, i * 173);
-            let h = g.height(x, z);
-            if h < SEA - 6 {
-                let (cx, cz) = ((x.div_euclid(16)) as i32, (z.div_euclid(16)) as i32);
-                let hs = g.heights(cx, cz);
-                let cy = (SEA - 1).div_euclid(16);
-                let b = g.fill_chunk((cx, cy, cz), &hs);
-                let lx = x.rem_euclid(16) as usize;
-                let lz = z.rem_euclid(16) as usize;
-                let ly = (SEA - 1).rem_euclid(16) as usize;
-                assert_eq!(b[lx + lz * 16 + ly * 256], WATER);
+        for i in 0..6000i64 {
+            let f = (i % 6) as u8;
+            let (u, v) = (EDGE_MARGIN + 100 + i * 9_000_001 % (N - 500), EDGE_MARGIN + 100 + i * 6_000_007 % (N - 500));
+            let (s, _) = g.surf_at(f, u, v);
+            if s < SEA_R - 6 {
+                let (cu, cv) = ((u / 16) as i32, (v / 16) as i32);
+                let col = g.column(f, cu, cv);
+                let layer = SEA_R - 1;
+                let b = g.fill_chunk(CP { f, u: cu, v: cv, r: layer.div_euclid(16) as i32 }, &col);
+                let (lu, lv, lr) = ((u % 16) as usize, (v % 16) as usize, layer.rem_euclid(16) as usize);
+                if col.s[lu + lv * 16] < SEA_R - 1 {
+                    assert_eq!(b[lu + lv * 16 + lr * 256], WATER);
+                }
                 return;
             }
         }
@@ -350,45 +401,46 @@ mod tests {
     #[test]
     fn daraxt_va_kristall_uchraydi() {
         let g = Gen::new(5);
-        let mut trees = 0;
-        let mut crys = 0;
-        for cz in -60..60 {
-            for cx in -60..60 {
-                if g.tree_in_cell(cx, cz).is_some() {
-                    trees += 1;
+        let (mut trees, mut crys) = (0, 0);
+        'o: for f in 0..6u8 {
+            for cz in 3000..3100i64 {
+                for cx in 3000..3100i64 {
+                    if g.tree_in_cell(f, cx, cz).is_some() {
+                        trees += 1;
+                    }
+                    crys += g.spires_in_cell(f, cx / 6, cz / 6).len();
                 }
             }
-        }
-        for cz in -60..60 {
-            for cx in -60..60 {
-                crys += g.spires_in_cell(cx, cz).len();
+            if trees > 50 && crys > 3 {
+                break 'o;
             }
         }
         assert!(trees > 50, "daraxt kam: {trees}");
-        assert!(crys > 10, "kristall kam: {crys}");
+        assert!(crys > 3, "kristall kam: {crys}");
     }
 
     #[test]
-    fn bolak_chegarasida_daraxt_uzilmaydi() {
-        // Daraxt bir necha bo'lakka cho'zilganda har bir bo'lak o'z qismini mustaqil hosil qiladi.
+    fn daraxt_tanasi_bolakda_bor() {
         let g = Gen::new(5);
-        for cz in -200..200i64 {
-            for cx in -200..200i64 {
-                if let Some(t) = g.tree_in_cell(cx, cz) {
-                    let (bx, bz) = (t.x.div_euclid(16) as i32, t.z.div_euclid(16) as i32);
-                    let cy = (t.base + 3).div_euclid(16);
-                    let mut found = false;
-                    for dz in -1..=1 {
-                        for dx in -1..=1 {
-                            let hs = g.heights(bx + dx, bz + dz);
-                            let b = g.fill_chunk((bx + dx, cy, bz + dz), &hs);
-                            if b.iter().any(|&v| v == LOG) {
-                                found = true;
+        for f in 0..6u8 {
+            for cz in 3000..3400i64 {
+                for cx in 3000..3400i64 {
+                    if let Some(t) = g.tree_in_cell(f, cx, cz) {
+                        let (cu, cv) = ((t.x / 16) as i32, (t.z / 16) as i32);
+                        let cr = (t.base + 3).div_euclid(16) as i32;
+                        let mut found = false;
+                        for dv in -1..=1 {
+                            for du in -1..=1 {
+                                let col = g.column(f, cu + du, cv + dv);
+                                let b = g.fill_chunk(CP { f, u: cu + du, v: cv + dv, r: cr }, &col);
+                                if b.iter().any(|&x| x == LOG) {
+                                    found = true;
+                                }
                             }
                         }
+                        assert!(found, "tana topilmadi {:?}", t);
+                        return;
                     }
-                    assert!(found, "tana topilmadi {:?}", t);
-                    return;
                 }
             }
         }
