@@ -107,7 +107,8 @@ fn ekran_rasmlari() {
     // 4. Baland uchish (uzoq relyef)
     app.game.time = sky::PHASE_DAY;
     app.game.player.flying = true;
-    set_alt(&mut app, 450.0);
+    let ground = app.game.player.altitude();
+    set_alt(&mut app, ground + 450.0);
     app.game.player.pitch = -0.42;
     wait_loaded(&mut app, 120);
     app.draw(W, H);

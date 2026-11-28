@@ -14,7 +14,7 @@ pub fn tile_size(level: u32) -> i64 {
 
 /// Plitadagi kataklar soni (bir tomonda).
 pub fn cells(level: u32) -> usize {
-    if level <= 2 {
+    if level <= 2 || level >= 12 {
         16
     } else {
         8

@@ -337,8 +337,8 @@ impl Game {
             })
             .collect();
         let up = self.player.up();
-        let lat = up[1].asin().to_degrees();
-        let lon = up[2].atan2(up[0]).to_degrees();
+        let (lat, lon0) = crate::earth::lat_lon(up);
+        let lon = if lon0 > 180.0 { lon0 - 360.0 } else { lon0 };
         let alt_m = self.player.altitude() / 4.0;
         let underwater = self.world.block(&cell_at(self.player.eye())) == WATER;
         UiState {
