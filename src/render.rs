@@ -26,7 +26,7 @@ uniform float u_fogk; uniform float u_alpha;
 void main(){
   vec3 n = normalize(v_nrm);
   float ndl = max(dot(n, u_ldir), 0.0);
-  vec3 light = u_amb * (0.72 + 0.28 * n.y) * 0.66 + u_lcol * ndl * 0.66;
+  vec3 light = u_amb * (0.72 + 0.28 * n.y) * 0.85 + u_lcol * ndl * 0.62;
   vec3 c = v_col.rgb * light * v_col.a;
   c = mix(c, v_col.rgb * 1.1, v_emis);
   float d = v_dist * u_fogk;
