@@ -283,7 +283,7 @@ mod tests {
             }
         }
         let mut p = Player::new([0.0, fy, 0.0]);
-        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 2.0);
+        run(&mut p, &w, &Input { mv: [0.0, 1.0], ..Default::default() }, 1.0);
         assert!(p.pos[1] > fy + 1.5, "pog'onaga chiqmadi y={}", p.pos[1]);
     }
 

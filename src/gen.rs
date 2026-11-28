@@ -372,8 +372,8 @@ mod tests {
     fn bolak_chegarasida_daraxt_uzilmaydi() {
         // Daraxt bir necha bo'lakka cho'zilganda har bir bo'lak o'z qismini mustaqil hosil qiladi.
         let g = Gen::new(5);
-        for cz in -40..40i64 {
-            for cx in -40..40i64 {
+        for cz in -200..200i64 {
+            for cx in -200..200i64 {
                 if let Some(t) = g.tree_in_cell(cx, cz) {
                     let (bx, bz) = (t.x.div_euclid(16) as i32, t.z.div_euclid(16) as i32);
                     let cy = (t.base + 3).div_euclid(16);

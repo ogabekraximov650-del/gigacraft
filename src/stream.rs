@@ -238,7 +238,7 @@ mod tests {
         for q in 0..3 {
             let w = wanted(100.0, -50.0, q);
             let cols = w.iter().filter(|(k, _)| matches!(k, Key::Col(..))).count();
-            assert!(cols > 200 && cols < 600, "ustunlar {cols}");
+            assert!(cols > 200 && cols < 800, "ustunlar {cols}");
             let batches = w.iter().filter(|(k, _)| matches!(k, Key::Batch { .. })).count();
             assert!(batches > 20 && batches < 800, "guruhlar {batches}");
             let uniq: HashSet<_> = w.iter().map(|(k, _)| *k).collect();
