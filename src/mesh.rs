@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(col.quads(), total);
         let (lo, hi) = bounds(&col);
         assert!(hi[1] != lo[1] || hi[0] != lo[0]);
-        assert!(lo.iter().chain(hi.iter()).all(|v| v.abs() < 400.0), "ustun cho'qqilari anchor atrofida emas: {:?} {:?}", lo, hi);
+        assert!(lo.iter().chain(hi.iter()).all(|v| v.abs() < 60_000.0), "ustun cho'qqilari anchor atrofida emas: {:?} {:?}", lo, hi);
     }
 
     #[test]

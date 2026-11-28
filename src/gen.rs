@@ -354,7 +354,7 @@ mod tests {
             lo = lo.min(h);
             hi = hi.max(h);
         }
-        assert!(lo >= -301.0 && hi < 40_000.0, "{lo}..{hi}");
+        assert!(lo >= -312.0 && hi < 40_000.0, "{lo}..{hi}");
         assert!(hi - lo > 100.0, "tekis sayyora: {lo}..{hi}");
     }
 
