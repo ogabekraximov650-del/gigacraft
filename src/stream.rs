@@ -4,7 +4,7 @@ use crate::lod::{self, unit};
 use crate::mesh::{bounds, mesh_column, push_quad, MeshData};
 use crate::world::World;
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Sifat darajalari: (qoplash yarim kengligi `h`, plita darajalari soni).
@@ -131,9 +131,9 @@ impl Streamer {
             }),
             cv: Condvar::new(),
         });
-        let (tx, rx) = channel::<Built>();
+        let (tx, rx) = sync_channel::<Built>(48);
         for i in 0..workers.max(1) {
-            let (q, w, tx): (Arc<Queue>, Arc<World>, Sender<Built>) = (q.clone(), world.clone(), tx.clone());
+            let (q, w, tx): (Arc<Queue>, Arc<World>, SyncSender<Built>) = (q.clone(), world.clone(), tx.clone());
             let _ = std::thread::Builder::new().name(format!("mesh{i}")).spawn(move || loop {
                 let key = {
                     let mut g = q.m.lock().unwrap();

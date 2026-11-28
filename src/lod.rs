@@ -147,63 +147,77 @@ pub fn build_tile(g: &Gen, level: u32, tx: i64, tz: i64) -> Vec<Vertex> {
     let size = unit(level);
     let cell = size / n as i64;
     let (ox, oz) = (tx * size, tz * size);
-    let m = n + 3;
-    // Balandliklar to'ri (atrofida bir qator qo'shimcha: normal uchun)
-    let mut hh = vec![0f32; m * m];
-    let mut raw = vec![0f32; m * m];
+    let m = n + 2;
+    // Har bir katak — bitta "ustun" (xuddi yaqindagi bloklar kabi pog'onali): balandligi katak markazidan olinadi.
+    // Atrofida bir qator qo'shimcha katak: chetdagi devorlar uchun.
+    let mut top = vec![0f32; m * m];
+    let mut hint = vec![0i32; m * m];
     for j in 0..m {
         for i in 0..m {
-            let wx = ox + (i as i64 - 1) * cell;
-            let wz = oz + (j as i64 - 1) * cell;
-            let h = g.height_f(wx as f64, wz as f64) + 0.5;
-            raw[j * m + i] = h;
-            hh[j * m + i] = if h < SEA as f32 { SEA as f32 - 0.1 } else { h };
+            let wx = ox + (i as i64 - 1) * cell + cell / 2;
+            let wz = oz + (j as i64 - 1) * cell + cell / 2;
+            let h = g.height_f(wx as f64, wz as f64).floor() as i32;
+            hint[j * m + i] = h;
+            // Yaqindagi bloklar bilan bir xil: quruqlik tepasi h+1, suv yuzasi SEA+0.9.
+            top[j * m + i] = if h < SEA { SEA as f32 + 0.9 } else { h as f32 + 1.0 };
         }
     }
-    let at = |i: usize, j: usize| hh[j * m + i];
-    let normal = |i: usize, j: usize| -> [f32; 3] {
-        let dx = at(i + 1, j) - at(i - 1, j);
-        let dz = at(i, j + 1) - at(i, j - 1);
-        let l = (dx * dx + dz * dz + (2.0 * cell as f32).powi(2)).sqrt();
-        [-dx / l, 2.0 * cell as f32 / l, -dz / l]
-    };
-    let col_at = |i: usize, j: usize| -> [f32; 3] {
-        let wx = ox + (i as i64 - 1) * cell;
-        let wz = oz + (j as i64 - 1) * cell;
-        let h = raw[j * m + i].floor() as i32;
-        terrain_color(g, wx, wz, h, cell)
-    };
     let skirt = cell as f32 * 3.0 + 6.0;
     let mut out: Vec<Vec<Vertex>> = Vec::new();
-    let pos = |i: usize, j: usize| -> [f32; 3] { [(i as f32 - 1.0) * cell as f32, at(i, j), (j as f32 - 1.0) * cell as f32] };
+    let cs = cell as f32;
     for cj in 1..=n {
         for ci in 1..=n {
-            let cs = [(ci, cj), (ci + 1, cj), (ci + 1, cj + 1), (ci, cj + 1)];
-            let mut q = [Vertex::default(); 4];
-            for (k, &(i, j)) in cs.iter().enumerate() {
-                q[k] = vtx(pos(i, j), col_at(i, j), 1.0, normal(i, j), false);
+            let idx = cj * m + ci;
+            let (t, h) = (top[idx], hint[idx]);
+            let (wx, wz) = (ox + (ci as i64 - 1) * cell + cell / 2, oz + (cj as i64 - 1) * cell + cell / 2);
+            let tcol = terrain_color(g, wx, wz, h, cell);
+            let scol = if h < SEA {
+                tcol
+            } else {
+                let c = match g.surface(wx, wz, h) {
+                    GRASS => color(GRASS, 1),
+                    SAND => color(SAND, 0),
+                    SNOW => color(SNOW, 0),
+                    _ => color(STONE, 0),
+                };
+                [c[0] * 0.95, c[1] * 0.95, c[2] * 0.95]
+            };
+            let (x0, x1) = ((ci - 1) as f32 * cs, ci as f32 * cs);
+            let (z0, z1) = ((cj - 1) as f32 * cs, cj as f32 * cs);
+            let up = [0.0, 1.0, 0.0];
+            push_quad(
+                &mut out,
+                [
+                    vtx([x0, t, z0], tcol, 1.0, up, false),
+                    vtx([x1, t, z0], tcol, 1.0, up, false),
+                    vtx([x1, t, z1], tcol, 1.0, up, false),
+                    vtx([x0, t, z1], tcol, 1.0, up, false),
+                ],
+            );
+            // Qo'shni katak pastroq bo'lsa — vertikal devor (pog'ona).
+            let dirs: [(i32, i32, [f32; 3]); 4] = [(-1, 0, [-1.0, 0.0, 0.0]), (1, 0, [1.0, 0.0, 0.0]), (0, -1, [0.0, 0.0, -1.0]), (0, 1, [0.0, 0.0, 1.0])];
+            for (di, dj, nrm) in dirs {
+                let nt = top[(cj as i32 + dj) as usize * m + (ci as i32 + di) as usize];
+                let at_edge = (di == -1 && ci == 1) || (di == 1 && ci == n) || (dj == -1 && cj == 1) || (dj == 1 && cj == n);
+                let low = if t > nt + 0.01 { nt } else if at_edge { t - skirt } else { continue };
+                let low = if at_edge { low.min(t - skirt) } else { low };
+                let (p0, p1) = match (di, dj) {
+                    (-1, _) => ([x0, z0], [x0, z1]),
+                    (1, _) => ([x1, z0], [x1, z1]),
+                    (_, -1) => ([x0, z0], [x1, z0]),
+                    _ => ([x0, z1], [x1, z1]),
+                };
+                push_quad(
+                    &mut out,
+                    [
+                        vtx([p0[0], t, p0[1]], scol, 1.0, nrm, false),
+                        vtx([p1[0], t, p1[1]], scol, 1.0, nrm, false),
+                        vtx([p1[0], low, p1[1]], scol, 1.0, nrm, false),
+                        vtx([p0[0], low, p0[1]], scol, 1.0, nrm, false),
+                    ],
+                );
             }
-            push_quad(&mut out, q);
         }
-    }
-    // Etaklar: tutashgan plitalar orasidagi yoriqlarni yopadi.
-    let mut wall = |a: (usize, usize), b: (usize, usize), nrm: [f32; 3]| {
-        let (pa, pb) = (pos(a.0, a.1), pos(b.0, b.1));
-        let (ca, cb) = (col_at(a.0, a.1), col_at(b.0, b.1));
-        let dk = |c: [f32; 3]| [c[0] * 0.8, c[1] * 0.8, c[2] * 0.8];
-        let q = [
-            vtx(pa, ca, 1.0, nrm, false),
-            vtx(pb, cb, 1.0, nrm, false),
-            vtx([pb[0], pb[1] - skirt, pb[2]], dk(cb), 1.0, nrm, false),
-            vtx([pa[0], pa[1] - skirt, pa[2]], dk(ca), 1.0, nrm, false),
-        ];
-        push_quad(&mut out, q);
-    };
-    for k in 1..=n {
-        wall((k, 1), (k + 1, 1), [0.0, 0.0, -1.0]);
-        wall((k, n + 1), (k + 1, n + 1), [0.0, 0.0, 1.0]);
-        wall((1, k), (1, k + 1), [-1.0, 0.0, 0.0]);
-        wall((n + 1, k), (n + 1, k + 1), [1.0, 0.0, 0.0]);
     }
     if level <= 4 {
         add_features(g, level, ox, oz, size, &mut out);
@@ -256,11 +270,7 @@ mod tests {
         for lv in [1u32, 2, 3, 6] {
             let v = build_tile(&g, lv, 3, -2);
             let n = cells(lv);
-            if lv > 4 {
-                assert_eq!(v.len(), (n * n + 4 * n) * 4);
-            } else {
-                assert!(v.len() >= (n * n + 4 * n) * 4);
-            }
+            assert!(v.len() >= n * n * 4);
             assert!(v.len() <= 4 * crate::mesh::MAX_VERTS);
             let size = unit(lv) as f32;
             for p in &v {
@@ -273,24 +283,26 @@ mod tests {
     }
 
     #[test]
-    fn qoshni_plitalar_chegarada_mos() {
-        // Bir xil darajadagi qo'shni plitalarning umumiy chetidagi balandliklar bir xil.
+    fn tepalar_tekis_devorlar_tik() {
         let g = Gen::new(8);
-        let a = build_tile(&g, 2, 0, 0);
-        let b = build_tile(&g, 2, 1, 0);
-        let size = unit(2) as f32;
-        let edge_a: Vec<f32> = a.iter().filter(|v| (v.p[0] - size).abs() < 1e-3 && v.n[1] > 0).map(|v| v.p[1]).collect();
-        let edge_b: Vec<f32> = b.iter().filter(|v| v.p[0].abs() < 1e-3 && v.n[1] > 0).map(|v| v.p[1]).collect();
-        assert!(!edge_a.is_empty() && !edge_b.is_empty());
-        let (mut ma, mut mb) = (edge_a.clone(), edge_b.clone());
-        ma.sort_by(|x, y| x.partial_cmp(y).unwrap());
-        mb.sort_by(|x, y| x.partial_cmp(y).unwrap());
-        ma.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
-        mb.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
-        assert_eq!(ma.len(), mb.len());
-        for (x, y) in ma.iter().zip(mb.iter()) {
-            assert!((x - y).abs() < 1e-3, "{x} != {y}");
+        let level = 2;
+        let v = build_tile(&g, level, 0, 0);
+        let n = cells(level);
+        let cell = (unit(level) / n as i64) as f32;
+        let mut tops = 0;
+        let mut walls = 0;
+        for q in v.chunks_exact(4) {
+            let flat = q.iter().all(|c| (c.p[1] - q[0].p[1]).abs() < 1e-4);
+            let w = (q[1].p[0] - q[0].p[0]).abs() + (q[3].p[2] - q[0].p[2]).abs();
+            if flat && q[0].n[1] > 0 && (w - 2.0 * cell).abs() < 1e-3 {
+                tops += 1;
+            }
+            if q[0].n[1] == 0 {
+                walls += 1;
+            }
         }
+        assert_eq!(tops, n * n, "har katakka bitta tekis tepa");
+        assert!(walls > 0, "devor yo'q (pog'ona bo'lishi kerak)");
     }
 
     #[test]

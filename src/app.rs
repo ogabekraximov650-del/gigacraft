@@ -29,6 +29,8 @@ pub struct App {
     atlas: Atlas,
     streamer: Streamer,
     scene: HashMap<Key, GpuMesh>,
+    /// Endi kerak emas, lekin o'rniga yangisi tayyor bo'lguncha ko'rinib turadigan meshlar (teshiklar bo'lmasin).
+    stale: HashMap<Key, f32>,
     dir: String,
     quality_applied: usize,
     last_stream_pos: (f64, f64),
@@ -58,7 +60,19 @@ impl App {
         }
         let atlas = Atlas::build(FONT, 48.0).ok_or("shrift atlasi qurilmadi")?;
         let renderer = Renderer::new(&atlas)?;
-        let game = Game::new(world.clone(), saved);
+        let mut game = Game::new(world.clone(), saved);
+        if !dir.is_empty() {
+            let crash = format!("{dir}/crash.txt");
+            let flag = format!("{dir}/running.flag");
+            if let Ok(t) = std::fs::read_to_string(&crash) {
+                let short: String = t.chars().filter(|c| c.is_ascii() && *c != '\n').take(110).collect();
+                game.toast = Some((format!("OLDINGI YIQILISH: {short}"), 20.0));
+                let _ = std::fs::remove_file(&crash);
+            } else if std::path::Path::new(&flag).exists() {
+                game.toast = Some(("OLDINGI SAFAR YIQILGAN (EHTIMOL XOTIRA)".to_string(), 10.0));
+            }
+            let _ = std::fs::write(&flag, b"1");
+        }
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).clamp(1, 3);
         let streamer = Streamer::new(world, workers);
         Ok(App {
@@ -68,6 +82,7 @@ impl App {
             atlas,
             streamer,
             scene: HashMap::new(),
+            stale: HashMap::new(),
             dir: dir.to_string(),
             quality_applied: usize::MAX,
             last_stream_pos: (f64::MAX, f64::MAX),
@@ -110,6 +125,19 @@ impl App {
         self.since_save = 0.0;
     }
 
+    /// Toza chiqish belgisi: pauza/yopishda olib tashlanadi, ishga tushganda qo'yiladi.
+    pub fn mark(&self, running: bool) {
+        if self.dir.is_empty() {
+            return;
+        }
+        let flag = format!("{}/running.flag", self.dir);
+        if running {
+            let _ = std::fs::write(&flag, b"1");
+        } else {
+            let _ = std::fs::remove_file(&flag);
+        }
+    }
+
     pub fn pending(&self) -> usize {
         self.streamer.pending()
     }
@@ -132,6 +160,7 @@ impl App {
 
     fn put_mesh(&mut self, b: Built) {
         let k = b.key;
+        self.stale.remove(&k);
         let m = GpuMesh::upload(&b);
         if let Some(mut old) = self.scene.insert(k, m) {
             old.free();
@@ -148,14 +177,16 @@ impl App {
                 // sifat o'zgarsa hammasini qayta quramiz
                 let keys: Vec<Key> = self.scene.keys().copied().collect();
                 for k in keys {
-                    self.drop_mesh(&k);
+                    self.stale.insert(k, 0.0);
                 }
                 self.streamer.loaded.clear();
                 self.quality_applied = self.game.quality;
             }
             let unload = self.streamer.update(p[0], p[2], self.game.quality);
             for k in unload {
-                self.drop_mesh(&k);
+                if self.scene.contains_key(&k) {
+                    self.stale.insert(k, 0.0);
+                }
             }
             self.last_stream_pos = (p[0], p[2]);
             self.since_stream = 0.0;
@@ -178,6 +209,19 @@ impl App {
             if t0.elapsed().as_micros() > 4000 {
                 break;
             }
+        }
+        // Eskirgan meshlarni o'rniga yangilari tayyor bo'lgach (yoki uzoq kutilsa) olib tashlaymiz
+        let idle = self.streamer.pending() == 0;
+        let mut drop_keys = Vec::new();
+        for (k, age) in self.stale.iter_mut() {
+            *age += dt;
+            if (idle && *age > 0.4) || *age > 12.0 {
+                drop_keys.push(*k);
+            }
+        }
+        for k in drop_keys {
+            self.stale.remove(&k);
+            self.drop_mesh(&k);
         }
         // Tahrirlangan ustunlarni darhol qayta quramiz
         let cps: Vec<_> = self.game.dirty.drain(..).collect();

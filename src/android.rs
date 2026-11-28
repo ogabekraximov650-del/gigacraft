@@ -71,6 +71,31 @@ extern "C" {
 
 const INPUT_IDENT: i32 = 1000;
 
+extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+    fn raise(sig: i32) -> i32;
+}
+
+static CRASH_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+extern "C" fn native_crash(sig: i32) {
+    let name = match sig {
+        11 => "SIGSEGV",
+        6 => "SIGABRT (xotira tugashi yoki ichki xato)",
+        7 => "SIGBUS",
+        4 => "SIGILL",
+        _ => "SIGFPE",
+    };
+    if let Some(p) = CRASH_PATH.get() {
+        let t = std::thread::current();
+        let _ = std::fs::write(p, format!("Native {name} ({})", t.name().unwrap_or("?")));
+    }
+    unsafe {
+        signal(sig, 0);
+        raise(sig);
+    }
+}
+
 fn log(msg: &str) {
     let t = std::ffi::CString::new(msg.replace('\0', " ")).unwrap_or_default();
     unsafe { __android_log_write(4, b"GigaCraft\0".as_ptr(), t.as_ptr() as *const u8) };
@@ -186,6 +211,12 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(activity: *mut ANativeActivity
             let _ = std::fs::write(format!("{d2}/crash.txt"), &msg);
         }
     }));
+    if !dir.is_empty() {
+        let _ = CRASH_PATH.set(format!("{dir}/crash.txt"));
+        for sg in [11, 6, 7, 4, 8] {
+            signal(sg, native_crash as usize);
+        }
+    }
     // To'liq ekran + ekran o'chmasin.
     ANativeActivity_setWindowFlags(activity, 0x400 | 0x80, 0);
     let s = Arc::new(Sync_ {
@@ -273,6 +304,7 @@ fn run(s: Arc<Sync_>, dir: String) {
     let mut window: *mut c_void = null_mut();
     let mut queue: *mut c_void = null_mut();
     let mut failed = false;
+    let mut marked = false;
     let mut last = Instant::now();
     loop {
         let paused;
@@ -309,6 +341,14 @@ fn run(s: Arc<Sync_>, dir: String) {
         if save_req {
             if let Some(a) = app.as_mut() {
                 a.save();
+                a.mark(false);
+                marked = false;
+            }
+        }
+        if !paused && !marked {
+            if let Some(a) = app.as_ref() {
+                a.mark(true);
+                marked = true;
             }
         }
         // Hodisalarni o'qiymiz (oyna bor va pauzada bo'lmasa kutmaymiz)
@@ -366,7 +406,11 @@ fn run(s: Arc<Sync_>, dir: String) {
         let dt = (now - last).as_secs_f32().min(0.1);
         last = now;
         if let (Some(a), Some(e)) = (app.as_mut(), egl.as_mut()) {
-            a.frame(w, h, dt);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.frame(w, h, dt)));
+            if r.is_err() {
+                // Panika (xabar crash.txt ga yozilgan): kadrni o'tkazib yuboramiz, ilova yopilmasin.
+                continue;
+            }
             if !e.swap() {
                 // Kontekst yo'qoldi: hammasini qaytadan quramiz
                 a.save();
